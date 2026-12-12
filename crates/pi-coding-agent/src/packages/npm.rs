@@ -15,6 +15,11 @@ use crate::resources::SourceScope;
 
 impl PackageManager {
     pub(crate) fn npm_command(&self) -> anyhow::Result<NpmCommand> {
+        #[cfg(not(feature = "compatibility"))]
+        bail!(
+            "npm package commands require the Compatibility build. Native accepts local, Git, archive, and signed marketplace packages."
+        );
+        #[cfg(feature = "compatibility")]
         NpmCommand::from_settings(&self.settings)
     }
 
@@ -92,16 +97,16 @@ impl PackageManager {
         scope: SourceScope,
         temporary: bool,
     ) -> anyhow::Result<()> {
+        let manager = self.package_manager_name()?;
         let root = self.npm_install_root(scope, temporary)?;
         ensure_npm_project(&root)?;
-        let manager = self.package_manager_name()?;
         self.run_npm(npm_install_args(&manager, std::slice::from_ref(&source.spec), &root), None).await
     }
 
     pub(crate) async fn install_npm_batch(&self, specs: &[String], scope: SourceScope) -> anyhow::Result<()> {
+        let manager = self.package_manager_name()?;
         let root = self.npm_install_root(scope, false)?;
         ensure_npm_project(&root)?;
-        let manager = self.package_manager_name()?;
         self.run_npm(npm_install_args(&manager, specs, &root), None).await
     }
 

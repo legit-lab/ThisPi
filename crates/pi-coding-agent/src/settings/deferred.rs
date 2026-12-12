@@ -10,7 +10,9 @@ use serde_json::{Map, Value};
 use super::js;
 use super::manager::{SettingsError, State};
 use super::schema::parse_settings;
-use super::storage::{SettingsEdit, SettingsScope, SettingsStorage};
+use super::storage::SettingsScope;
+#[cfg(feature = "compatibility")]
+use super::storage::{SettingsEdit, SettingsStorage};
 
 pub(super) const UNTRUSTED: &str = "Project is not trusted; refusing to write project settings";
 
@@ -59,6 +61,7 @@ pub(super) struct Deferred {
     pub merged: Map<String, Value>,
     pub modified: [Modified; 2],
     pub pending: VecDeque<Snapshot>,
+    #[cfg(feature = "compatibility")]
     pub active: Option<Snapshot>,
     pub unclaimed: usize,
     pub notify: Option<Arc<dyn Fn() + Send + Sync>>,
@@ -72,6 +75,7 @@ pub(super) struct Deferred {
     pub merged_epoch: u64,
 }
 
+#[cfg(feature = "compatibility")]
 impl Deferred {
     pub fn new(host: bool) -> Self {
         Self {
@@ -107,8 +111,10 @@ impl From<String> for Thrown {
 }
 
 /// Storage that `sdk_settings.js` drives; Rust never reads it.
+#[cfg(feature = "compatibility")]
 pub(crate) struct HostStorage;
 
+#[cfg(feature = "compatibility")]
 impl SettingsStorage for HostStorage {
     fn with_lock(&self, _scope: SettingsScope, _edit: SettingsEdit<'_>) -> Result<(), String> {
         Err("this SettingsManager storage is read and written by JavaScript".into())
@@ -189,6 +195,7 @@ fn member<'a>(value: Option<&'a Value>, key: &str) -> Option<&'a Value> {
 }
 
 /// The `current` text a host storage passed to the `withLock` callback.
+#[cfg(feature = "compatibility")]
 pub(super) fn host_text(current: Option<Value>) -> Result<Option<String>, String> {
     match current {
         Some(Value::String(text)) => Ok(Some(text)),

@@ -98,7 +98,7 @@ async fn a_child_write_reaches_custom_storage_through_the_drain_callback() {
     let runner = load_extensions(&services, &options).await.runner.expect("the probe loads");
     let requested = std::env::var(RUNTIME_ENV).ok().and_then(|value| ExtensionRuntime::parse(&value));
     if requested == Some(ExtensionRuntime::Node) {
-        assert!(matches!(runner.backend(), JsBackend::Node { .. }), "Node backend not started");
+        assert!(matches!(runner.backend(), Some(JsBackend::Node { .. })), "Node backend not started");
     }
     assert!(runner.load_errors().is_empty(), "{:?}", runner.load_errors());
     let mut create = CreateAgentSessionOptions::new(services, SessionManager::in_memory(&cwd));

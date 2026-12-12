@@ -192,7 +192,7 @@ impl InteractiveMode {
             let mut footer = FooterComponent::new(session.clone(), footer_data.clone());
             footer.set_auto_compact_enabled(session.auto_compaction_enabled());
             let footer = Rc::new(RefCell::new(footer));
-            let ui = Layout::new(editor_container, &settings);
+            let ui = Layout::new(editor_container, &settings, weak.clone());
             ui.footer.borrow_mut().add_child(footer.clone());
             InteractiveMode {
                 weak: weak.clone(),
@@ -249,6 +249,52 @@ impl InteractiveMode {
 
     pub(super) fn tui_mode(&self) -> TuiMode {
         self.options.borrow().tui_mode.unwrap_or_default()
+    }
+
+    /// Toggle the fullscreen sidebar preference. Returns the new preference, even when the sidebar
+    /// is hidden by the current renderer or terminal size.
+    pub fn toggle_sidebar(&self) -> bool {
+        let enabled = self.ui.toggle_sidebar();
+        if self.tui().is_viewport() {
+            self.request_render();
+        }
+        enabled
+    }
+
+    /// Return the fullscreen sidebar to its overview.
+    pub fn inspect_swarm_overview(&self) {
+        self.ui.inspect_swarm_overview();
+        if self.tui().is_viewport() {
+            self.request_render();
+        }
+    }
+
+    /// Inspect a swarm member in the fullscreen sidebar.
+    pub fn inspect_swarm_member(&self, name: &str) {
+        self.ui.inspect_swarm_member(name);
+        if self.tui().is_viewport() {
+            self.request_render();
+        }
+    }
+
+    /// Open the live shared swarm board view in the fullscreen sidebar.
+    pub fn inspect_swarm_board(&self) {
+        self.ui.inspect_swarm_board();
+        if self.tui().is_viewport() {
+            self.request_render();
+        }
+    }
+
+    /// Open the structured narrator/synthesized Swarm Overview in the fullscreen sidebar.
+    pub fn inspect_swarm_summary(&self) {
+        self.ui.inspect_swarm_summary();
+        if self.tui().is_viewport() {
+            self.request_render();
+        }
+    }
+
+    pub(super) fn reset_sidebar_scroll(&self) {
+        self.ui.reset_sidebar_scroll();
     }
 
     /// Whether startup finished, including the first extension bind (upstream `init()` awaits it).

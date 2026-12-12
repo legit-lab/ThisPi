@@ -1,4 +1,4 @@
-//! Dynamic model catalogs in the model runtime: the pi-rust.com overlay, Radius gateways, and the
+//! Dynamic model catalogs in the model runtime: optional remote overlays, Radius gateways, and the
 //! llama.cpp router restored from `models-store.json` at startup and refreshed in the background
 //! (upstream `ModelRuntime.create`, `refresh`, and the llama.cpp built-in extension).
 
@@ -108,7 +108,7 @@ pub struct CatalogSetup {
 }
 
 impl CatalogSetup {
-    /// `models-store.json` in `agent_dir`; `PI_CATALOG_URL` replaces pi-rust.com when set.
+    /// `models-store.json` in `agent_dir`; `PI_CATALOG_URL` enables remote overlays.
     pub fn for_agent_dir(agent_dir: &Path) -> Self {
         let store = CachedFileModelsStore::new(crate::catalog::models_store_path(agent_dir));
         Self {
@@ -118,9 +118,9 @@ impl CatalogSetup {
     }
 }
 
-/// `PI_CATALOG_URL`, a server of the model catalog API in place of pi-rust.com.
+/// The explicitly configured model catalog server (`PI_CATALOG_URL`).
 pub fn catalog_base_url() -> Option<String> {
-    process_env("PI_CATALOG_URL").filter(|url| !url.trim().is_empty())
+    process_env("PI_CATALOG_URL").map(|url| url.trim().to_string()).filter(|url| !url.is_empty())
 }
 
 #[derive(Default)]
@@ -156,8 +156,8 @@ pub(crate) struct OfflineRefreshes {
 }
 
 impl ModelRuntime {
-    /// Compose the catalog from the bundled models, the pi-rust.com overlay, and Radius gateways, and
-    /// restore their last lists from the store without network access.
+    /// Compose the bundled models, optional remote overlays, and Radius catalogs, and restore
+    /// their last lists from the store without network access.
     pub async fn enable_dynamic_catalogs(&self, setup: CatalogSetup) {
         let mut config = setup.config.clone();
         if config.models_json.is_none() {

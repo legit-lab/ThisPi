@@ -13,7 +13,7 @@ fn model(server: &MockServer, id: &str, output: &[&str]) -> Model {
     Model {
         id: id.into(),
         name: id.into(),
-        api: "openrouter-images".into(),
+        api: "openrouter-chat-images".into(),
         provider: "openrouter".into(),
         base_url: format!("{}/api/v1", server.base_url),
         model_type: Some("image".into()),
@@ -31,7 +31,7 @@ fn prompt(text: &str) -> ImagesContext {
 fn with_key(api_key: &str) -> ImagesOptions {
     ImagesOptions {
         request: RequestOptions { api_key: Some(api_key.into()), ..RequestOptions::default() },
-        metadata: None,
+        ..ImagesOptions::default()
     }
 }
 
@@ -50,6 +50,66 @@ fn image_response() -> Value {
 
 fn has_image(output: &AssistantImages) -> bool {
     output.output.iter().any(|block| matches!(block, ContentBlock::Image { .. }))
+}
+
+#[tokio::test]
+async fn dedicated_openrouter_images_maps_options_and_inline_data() {
+    let mut server = MockServer::start(MockResponse::json(&json!({
+        "data": [{"b64_json": "ZmFrZQ==", "media_type": "image/webp"}],
+        "usage": {"cost": 0.25, "completion_tokens": 4, "completion_tokens_details": {"image_tokens": 3}}
+    })))
+    .await;
+    let mut model = model(&server, "image-model", &["image"]);
+    model.api = "openrouter-images".into();
+    let output = generate_images(
+        &model,
+        &prompt(" draw a dog "),
+        ImagesOptions { aspect_ratio: Some("16:9".into()), size: Some("2K".into()), ..with_key("test") },
+    )
+    .await;
+    assert_eq!(output.stop_reason, ImagesStopReason::Stop);
+    assert_eq!(output.output, [ContentBlock::Image { data: "ZmFrZQ==".into(), mime_type: "image/webp".into() }]);
+    let usage = output.usage.unwrap();
+    assert_eq!(usage.image_output, Some(3));
+    assert!((usage.cost.total - 0.25).abs() < f64::EPSILON);
+    assert_eq!(usage.cost.total_from_provider, Some(true));
+    let request = server.request().await;
+    assert_eq!(request.path, "/api/v1/images");
+    assert_eq!(
+        request.body,
+        json!({"model":"image-model", "prompt":"draw a dog", "response_format":"b64_json", "aspect_ratio":"16:9", "resolution":"2K"})
+    );
+}
+
+#[tokio::test]
+async fn pi_image_returns_provider_usage_and_rejects_malformed_output() {
+    let mut server = MockServer::sequence(vec![
+        MockResponse::json(&json!({"responseId":"img", "usage":{"input":2,"output":9,"imageOutput":5,"cost":{"total":0.4,"totalFromProvider":true}}, "output":[{"type":"image","data":"YQ==","mimeType":"image/png"}]})),
+        MockResponse::json(&json!({"output":[{"type":"text","text":"discard"},{"type":"image","mimeType":"image/png","data":""}]})),
+    ]).await;
+    let mut model = model(&server, "image-model", &["image"]);
+    model.api = "pi-image".into();
+    let output = generate_images(
+        &model,
+        &prompt("Draw"),
+        ImagesOptions { aspect_ratio: Some("1:1".into()), session_id: Some("session".into()), ..with_key("test") },
+    )
+    .await;
+    assert_eq!(output.response_id.as_deref(), Some("img"));
+    assert_eq!(output.output, [ContentBlock::Image { data: "YQ==".into(), mime_type: "image/png".into() }]);
+    let usage = output.usage.unwrap();
+    assert_eq!((usage.total_tokens, usage.image_output), (11, Some(5)));
+    assert!((usage.cost.total - 0.4).abs() < f64::EPSILON);
+    let request = server.request().await;
+    assert_eq!(request.path, "/api/v1/image");
+    assert_eq!(
+        request.body,
+        json!({"model":"image-model", "context":{"input":[{"type":"text","text":"Draw"}]}, "options":{"aspectRatio":"1:1","sessionId":"session"}})
+    );
+    let failed = generate_images(&model, &prompt("Draw"), with_key("test")).await;
+    assert_eq!(failed.stop_reason, ImagesStopReason::Error);
+    assert!(failed.output.is_empty());
+    assert_eq!(failed.error_message.as_deref(), Some("Pi Image returned an invalid image block at index 1"));
 }
 
 #[tokio::test]

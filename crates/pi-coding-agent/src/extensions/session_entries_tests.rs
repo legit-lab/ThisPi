@@ -94,7 +94,7 @@ async fn repeated_get_entries_calls_copy_only_new_entries() {
         }
         Ok(result)
     });
-    runner.js().register_host_function("ext.sync", counting);
+    runner.js().unwrap().register_host_function("ext.sync", counting);
 
     let lengths = |session: &crate::agent_session::AgentSession| {
         let manager = session.session_manager();

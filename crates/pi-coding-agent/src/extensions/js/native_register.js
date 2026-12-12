@@ -22,6 +22,7 @@ function textResult(text) {
 
 /** Events whose `context` is a preview of the whole model context. */
 const BOUNDARY_EVENTS = new Set(["turn_end", "agent_before_settle"]);
+const PROVIDER_HEADER_EVENTS = new Set(["before_provider_headers", "after_provider_response"]);
 
 /**
  * `event` as JSON for the child. pi-rust: a boundary event leaves out `context`, unless the child
@@ -138,6 +139,9 @@ export function createRegistrar(state) {
 
 	const events = (names) => {
 		for (const name of names ?? []) {
+			if (Array.isArray(state.spec.permissions) && PROVIDER_HEADER_EVENTS.has(name) && !state.spec.permissions.includes("providerCredentials")) {
+				throw rpcError(-32003, `${name} requires the providerCredentials permission`);
+			}
 			if (state.events.has(name)) continue;
 			state.events.add(name);
 			if (name === "footer_changed") state.watch("footer");
@@ -164,9 +168,14 @@ export function createRegistrar(state) {
 	const content = createContentRenderers(state);
 	const toolRenderer = createToolOverrides(state);
 	const expander = createToolResultExpander(state);
+	const providers = new Set();
 
 	const provider = (name, config) => {
+		if (Array.isArray(state.spec.permissions) && !state.spec.permissions.includes("providerCredentials")) {
+			throw rpcError(-32003, "Provider registration requires the providerCredentials permission");
+		}
 		pi.registerProvider(name, config);
+		if (Array.isArray(state.spec.permissions)) providers.add(name);
 		if (isObject(config?.oauth)) state.oauthProviders.add(name);
 		else state.oauthProviders.delete(name);
 	};
@@ -209,8 +218,12 @@ export function createRegistrar(state) {
 		"keybindings.get": (p) => keyTexts(p),
 		"provider.register": (p) => (provider(p.name, p.config), null),
 		"provider.unregister": (p) => {
+			if (Array.isArray(state.spec.permissions) && !providers.has(p.name)) {
+				throw rpcError(-32003, "A managed plugin can only unregister its own providers");
+			}
 			state.oauthProviders.delete(p.name);
 			pi.unregisterProvider(p.name);
+			providers.delete(p.name);
 			return null;
 		},
 		"virtualModel.register": (p) => (virtualModel(p), null),

@@ -63,6 +63,57 @@ async fn package_resources_feed_the_resource_loader() {
 }
 
 #[tokio::test]
+async fn package_changelog_metadata_follows_the_manifest_and_preserves_discovery() {
+    let fixture = Fixture::new();
+    let pkg = fixture.root().join("pkg");
+    conventional_package(&pkg);
+    for path in [fixture.root().join("outside.md"), pkg.join("CHANGELOG.md"), pkg.join("docs/notes.md")] {
+        write(&path, "## [1.0.0]\n\n- Initial release");
+    }
+    fixture.set_global(json!({"packages": [{"source": "../pkg", "extensions": ["extensions/index.ts"]}]}));
+    let manager = fixture.manager(MockRunner::failing());
+    for (configured, expected) in [
+        (json!(null), Some(pkg.join("CHANGELOG.md"))),
+        (json!("docs/notes.md"), Some(pkg.join("docs/notes.md"))),
+        (json!(""), None),
+        (json!("../outside.md"), None),
+        (json!("docs"), None),
+    ] {
+        write(&pkg.join("package.json"), &json!({"name":"demo","pi":{"changelogPath":configured}}).to_string());
+        let packages = manager.resolve_package_resources(None).await.unwrap();
+        assert_eq!(packages.extensions[0].metadata.changelog_path, expected);
+        let mut options = ResourceLoaderOptions::new(&fixture.cwd, &fixture.agent_dir);
+        options.home = fixture.root();
+        options.package_resources = packages;
+        let mut loader = ResourceLoader::new(options);
+        loader.reload();
+        let extension =
+            loader.resources().extensions.iter().find(|entry| entry.path == pkg.join("extensions/index.ts")).unwrap();
+        assert_eq!(extension.source_info.changelog_path.as_deref().map(Path::new), expected.as_deref());
+    }
+    fixture.set_global(json!({"packages": ["../pkg"]}));
+    let packages = manager.resolve_package_resources(None).await.unwrap();
+    assert!(enabled(&packages.extensions, "pkg/extensions/index.ts"));
+    assert!(enabled(&packages.skills, "pkg/skills/review/SKILL.md"));
+}
+
+#[cfg(unix)]
+#[test]
+fn package_changelog_resolution_checks_symlink_targets() {
+    let fixture = Fixture::new();
+    let root = fixture.root().join("pkg");
+    let outside = fixture.root().join("notes.md");
+    write(&outside, "external");
+    write(&root.join("notes.md"), "internal");
+    let link = root.join("CHANGELOG.md");
+    std::os::unix::fs::symlink(&outside, &link).unwrap();
+    assert_eq!(crate::packages::manifest::resolve_package_changelog_path(&root, None), None);
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(root.join("notes.md"), &link).unwrap();
+    assert_eq!(crate::packages::manifest::resolve_package_changelog_path(&root, None), Some(link));
+}
+
+#[tokio::test]
 async fn extension_sources_resolve_builtins_files_and_manifests() {
     let fixture = Fixture::new();
     let pkg = fixture.root().join("manifest-pkg");

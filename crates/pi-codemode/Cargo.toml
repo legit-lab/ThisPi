@@ -9,6 +9,10 @@ repository.workspace = true
 rust-version.workspace = true
 autotests = false
 
+[features]
+default = ["compatibility"]
+compatibility = ["dep:rquickjs"]
+
 [[test]]
 name = "integration"
 path = "tests/main.rs"
@@ -17,6 +21,7 @@ path = "tests/main.rs"
 [[test]]
 name = "worker_admission"
 path = "tests/worker_admission.rs"
+required-features = ["compatibility"]
 
 [dependencies]
 anyhow.workspace = true
@@ -32,10 +37,10 @@ base64 = "0.22.1"
 
 # rquickjs-sys ships pregenerated bindings for every release target except armv7 musl.
 [target.'cfg(not(all(target_arch = "arm", target_env = "musl")))'.dependencies]
-rquickjs = { version = "0.14.0", default-features = false, features = ["std"] }
+rquickjs = { version = "0.14.0", default-features = false, features = ["std"], optional = true }
 
 [target.'cfg(all(target_arch = "arm", target_env = "musl"))'.dependencies]
-rquickjs = { version = "0.14.0", default-features = false, features = ["std", "bindgen"] }
+rquickjs = { version = "0.14.0", default-features = false, features = ["std", "bindgen"], optional = true }
 
 [dev-dependencies]
 tempfile.workspace = true

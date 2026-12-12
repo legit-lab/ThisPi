@@ -155,7 +155,7 @@ pub fn detect_install_method(executable: &Path, cargo_home: Option<&Path>, home:
     }
 }
 
-pub const HOMEBREW_UPDATE_COMMAND: &str = "brew upgrade yannelli/tap/pi";
+pub const HOMEBREW_UPDATE_COMMAND: &str = "brew upgrade pi";
 
 pub const CARGO_UPDATE_COMMAND: &str =
-    "cargo install --locked --git https://github.com/yannelli/pi-rust pi-coding-agent";
+    "cargo install --locked --path crates/pi-coding-agent --bin pi --no-default-features --features native";

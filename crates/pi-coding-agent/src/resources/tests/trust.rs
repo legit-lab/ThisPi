@@ -11,6 +11,30 @@ use crate::resources::trust::{
 };
 
 #[test]
+fn reload_deferred_trust_uses_saved_decisions_and_global_policy() {
+    let temp = tempfile::tempdir().unwrap();
+    let cwd = temp.path().join("project");
+    let agent = temp.path().join("agent");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let store = ProjectTrustStore::new(&agent);
+    let settings = crate::settings::SettingsManager::in_memory(serde_json::json!({}));
+    let resolve = || super::super::trust::resolve_deferred_project_trust(&cwd, &agent, &settings).unwrap();
+    assert!(!resolve());
+
+    std::fs::create_dir_all(cwd.join(".pi/extensions")).unwrap();
+    assert!(!resolve());
+    store.set(&cwd, Some(true)).unwrap();
+    assert!(resolve());
+
+    let always = crate::settings::SettingsManager::in_memory(serde_json::json!({"defaultProjectTrust": "always"}));
+    let resolve_always = || super::super::trust::resolve_deferred_project_trust(&cwd, &agent, &always).unwrap();
+    store.set(&cwd, Some(false)).unwrap();
+    assert!(!resolve_always());
+    store.set(&cwd, None).unwrap();
+    assert!(resolve_always());
+}
+
+#[test]
 fn stores_decisions_and_inherits_from_parents() {
     let temp = tempfile::tempdir().unwrap();
     let store = ProjectTrustStore::new(&temp.path().join("agent"));

@@ -2,7 +2,10 @@
 
 mod builtin_checkpoints;
 mod chord_guide;
+#[cfg(feature = "compatibility")]
 mod codemode;
+#[cfg(not(feature = "compatibility"))]
+mod codemode_native;
 mod conversation_transcript;
 mod env_line_scan;
 mod env_node;

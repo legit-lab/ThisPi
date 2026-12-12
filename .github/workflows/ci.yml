@@ -11,6 +11,9 @@ on:
         type: boolean
         default: false
 
+permissions:
+  contents: read
+
 # A new push to a PR cancels its older runs. On main, a waiting run gives way to a newer one,
 # and the running one finishes so Release still sees a completed CI run.
 concurrency:
@@ -19,8 +22,6 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  CARGO_PROFILE_DEV_DEBUG: "0"
-  CARGO_PROFILE_TEST_DEBUG: "0"
 
 jobs:
   lint:
@@ -34,12 +35,58 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Check the static audit baseline
+        if: runner.os == 'Linux'
+        env:
+          LC_ALL: C
+          IS_PR: ${{ github.event_name == 'pull_request' }}
+        run: |
+          baseline=.ohmyrust/audit-baseline.sha256
+          if [ "$IS_PR" = true ] && git cat-file -e "HEAD^1:$baseline"; then
+            git show "HEAD^1:$baseline" | sort > "$RUNNER_TEMP/pi-audit-parent"
+            sort "$baseline" > "$RUNNER_TEMP/pi-audit-current"
+            comm -13 "$RUNNER_TEMP/pi-audit-parent" "$RUNNER_TEMP/pi-audit-current" > "$RUNNER_TEMP/pi-audit-additions"
+            if [ -s "$RUNNER_TEMP/pi-audit-additions" ]; then
+              echo 'The audit baseline cannot grow in a pull request.' >&2
+              exit 1
+            fi
+          fi
+          bin="$RUNNER_TEMP/pi-audit-bin"
+          mkdir -p "$bin"
+          curl --fail --silent --show-error --location \
+            https://github.com/agnogad/ohmyrust/releases/download/v0.5.0/ohmyrust-x86_64-unknown-linux-gnu \
+            --output "$bin/ohmyrust"
+          echo "92f6d7166230d9fc7faf8aeb82339226245d1d6ade54119fcf4d9832176f2c9a  $bin/ohmyrust" | sha256sum --check
+          chmod +x "$bin/ohmyrust"
+          PATH="$bin:$PATH" python3 scripts/audit-baseline.py
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Verify Native profile
+        shell: bash
+        run: |
+          cargo tree --locked -p pi-coding-agent --no-default-features --features native \
+            --edges normal,build --prefix none --color never > "$RUNNER_TEMP/native-dependencies"
+          if grep -E '^(pi-js|rquickjs[^ ]*|oxc_[^ ]*|quickjs[^ ]*|boa_engine|v8|deno_core) v' "$RUNNER_TEMP/native-dependencies"; then
+            exit 1
+          fi
+          cargo build --locked --manifest-path examples/plugins/Cargo.toml -p hello --target-dir target
+          if [ "${{ runner.os }}" = Windows ]; then
+            export THISPI_TEST_HELLO="$(cygpath -m "$PWD/target/debug/hello.exe")"
+          else
+            export THISPI_TEST_HELLO="$PWD/target/debug/hello"
+          fi
+          cargo clippy --locked -p pi-coding-agent --no-default-features --features native --all-targets -- -D warnings
+          cargo test --locked -p pi-coding-agent --no-default-features --features native --test native_profile -- --include-ignored
+          cargo test --locked -p pi-coding-agent --no-default-features --features native --lib -- native_ marketplace reload_deferred_trust export::tests acp_client extension_runtime --test-threads=1
+          cargo test --locked -p pi-codemode -p pi-durable --no-default-features --test integration -- native_plan codemode_native
+          cargo test --locked -p pi-coding-agent --features compatibility --test integration sdk_hello -- --include-ignored
       # The release targets of release.yml; see "UTF-8 kernel assembly check" in docs/agents/ci-triage.md.
       - name: UTF-8 kernel assembly check
         if: runner.os == 'Linux'
@@ -83,6 +130,8 @@ jobs:
       CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: rust-lld
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Free Linux runner disk space
         if: runner.os == 'Linux' && runner.environment == 'github-hosted'
         run: |
@@ -116,7 +165,8 @@ jobs:
           cargo test --locked -p pi-tui --test integration windows_console -- --include-ignored --test-threads=1 --nocapture
       # nextest runs the tests of every binary in parallel; .config/nextest.toml lists the
       # binaries with their own main, which run with cargo test.
-      - run: >-
+      - name: Workspace tests with QuickJS compatibility and native extension protocol
+        run: >-
           cargo nextest run ${{ matrix.targets || '--workspace' }} --locked --profile ci
           --partition slice:${{ matrix.shard }}/${{ matrix.shards }}
         env:
@@ -157,6 +207,8 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - if: runner.os != 'Windows'
         run: sh scripts/test-install.sh
       - if: runner.os == 'Windows'

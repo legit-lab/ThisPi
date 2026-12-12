@@ -2,13 +2,14 @@
 
 use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
+#[cfg(feature = "compatibility")]
 use std::sync::Arc;
 
+#[cfg(feature = "compatibility")]
 use indexmap::IndexMap;
-use pi_chord::node::{
-    BundleFacetPackageOptions, FACET_BUNDLE_MANIFEST_FILE, FacetBundleArtifact, bundle_facet_package,
-    read_facet_bundle_artifact,
-};
+#[cfg(feature = "compatibility")]
+use pi_chord::node::{BundleFacetPackageOptions, bundle_facet_package, read_facet_bundle_artifact};
+use pi_chord::node::{FACET_BUNDLE_MANIFEST_FILE, FacetBundleArtifact};
 use pi_chord::{ChordError, ChordResult};
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
@@ -191,27 +192,36 @@ fn plugin_build_directory_name(package_path: &Path) -> String {
 #[derive(Clone)]
 pub struct ConfiguredServerPluginPackage {
     pub manifest_path: PathBuf,
+    #[cfg(feature = "compatibility")]
     package_path: PathBuf,
+    #[cfg(feature = "compatibility")]
     outdir: PathBuf,
+    #[cfg(feature = "compatibility")]
     builds: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl ConfiguredServerPluginPackage {
     /// Build the conventional `src/session.ts` and `src/tui.ts` entries; returns the TUI artifact.
     pub async fn build(&self) -> ChordResult<Vec<FacetBundleArtifact>> {
-        let _serialized = self.builds.lock().await;
-        let default_facets: IndexMap<String, String> =
-            [("session", "src/session.ts"), ("tui", "src/tui.ts")].map(|(k, v)| (k.to_string(), v.to_string())).into();
-        let options = BundleFacetPackageOptions {
-            package_path: self.package_path.clone(),
-            outdir: self.outdir.clone(),
-            default_facets,
-        };
-        let result = bundle_facet_package(options).await?;
-        if !result.manifest.entries.contains_key("tui") {
-            return Ok(Vec::new());
+        #[cfg(not(feature = "compatibility"))]
+        return Err(ChordError::error("Building TypeScript Chord facets requires the Compatibility build"));
+        #[cfg(feature = "compatibility")]
+        {
+            let _serialized = self.builds.lock().await;
+            let default_facets: IndexMap<String, String> = [("session", "src/session.ts"), ("tui", "src/tui.ts")]
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .into();
+            let options = BundleFacetPackageOptions {
+                package_path: self.package_path.clone(),
+                outdir: self.outdir.clone(),
+                default_facets,
+            };
+            let result = bundle_facet_package(options).await?;
+            if !result.manifest.entries.contains_key("tui") {
+                return Ok(Vec::new());
+            }
+            Ok(vec![read_facet_bundle_artifact(&result.manifest_path, "tui").await?])
         }
-        Ok(vec![read_facet_bundle_artifact(&result.manifest_path, "tui").await?])
     }
 }
 
@@ -224,8 +234,11 @@ pub fn create_server_plugin_package(
     let outdir = directory.join("plugin-builds").join(server_id).join(plugin_build_directory_name(&package_path));
     ConfiguredServerPluginPackage {
         manifest_path: outdir.join(FACET_BUNDLE_MANIFEST_FILE),
+        #[cfg(feature = "compatibility")]
         package_path,
+        #[cfg(feature = "compatibility")]
         outdir,
+        #[cfg(feature = "compatibility")]
         builds: Arc::default(),
     }
 }

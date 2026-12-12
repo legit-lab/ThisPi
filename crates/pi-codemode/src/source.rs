@@ -1,18 +1,22 @@
-//! Codemode source format: JavaScript, optionally preceded by one line such as
-//! `// @options: {"max_output_tokens": 2000, "timeout_ms": 30000}`.
+//! Codemode input: JSON plans in Native or JavaScript with an optional `@options` line in Compatibility.
 
 use std::fmt;
 
+#[cfg(feature = "compatibility")]
 use serde_json::Value;
 
+#[cfg(feature = "compatibility")]
 use crate::js::js_trim;
 
 pub const CODEMODE_OPTIONS_PREFIX: &str = "// @options:";
 
+#[cfg(feature = "compatibility")]
 const SUPPORTED_FIELDS: [&str; 2] = ["max_output_tokens", "timeout_ms"];
+#[cfg(feature = "compatibility")]
 const SUPPORTED_FIELDS_TEXT: &str = "`max_output_tokens` and `timeout_ms`";
 /// Largest delay `setTimeout` supports upstream, which bounds `timeout_ms`.
 pub const MAX_TIMEOUT_MS: u64 = 2_147_483_647;
+#[cfg(feature = "compatibility")]
 const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
 
 /// Lark grammar for providers with grammar-constrained tool input. It only fixes the shape of the
@@ -37,7 +41,7 @@ pub struct CodemodeSourceOptions {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ParsedCodemodeSource {
-    /// The script with the options line replaced by an empty line, so line numbers are unchanged.
+    /// The JSON plan, or the script with its options line blanked to keep line numbers unchanged.
     pub code: String,
     pub options: CodemodeSourceOptions,
 }
@@ -53,15 +57,18 @@ impl fmt::Display for CodemodeSourceError {
 
 impl std::error::Error for CodemodeSourceError {}
 
+#[cfg(feature = "compatibility")]
 fn fail<T>(message: impl Into<String>) -> Result<T, CodemodeSourceError> {
     Err(CodemodeSourceError(message.into()))
 }
 
+#[cfg(feature = "compatibility")]
 fn safe_integer(value: &Value) -> Option<u64> {
     let number = value.as_f64()?;
     (number.fract() == 0.0 && (0.0..=MAX_SAFE_INTEGER).contains(&number)).then_some(number as u64)
 }
 
+#[cfg(feature = "compatibility")]
 fn parse_options(directive: &str) -> Result<CodemodeSourceOptions, CodemodeSourceError> {
     let not_object = || fail(format!("@options must be a JSON object with supported fields {SUPPORTED_FIELDS_TEXT}"));
     if directive.is_empty() {
@@ -95,6 +102,7 @@ fn parse_options(directive: &str) -> Result<CodemodeSourceOptions, CodemodeSourc
     Ok(options)
 }
 
+#[cfg(feature = "compatibility")]
 fn is_blank(c: char) -> bool {
     c.is_whitespace() || c == '\u{feff}'
 }
@@ -102,6 +110,7 @@ fn is_blank(c: char) -> bool {
 /// Split an optional first-line `// @options: {...}` from the script. Fails for empty input, invalid
 /// options, and an options line that is not the first line, which would otherwise be ignored
 /// without notice.
+#[cfg(feature = "compatibility")]
 pub fn parse_codemode_source(input: &str) -> Result<ParsedCodemodeSource, CodemodeSourceError> {
     if js_trim(input).is_empty() {
         return fail(
@@ -131,4 +140,13 @@ pub fn parse_codemode_source(input: &str) -> Result<ParsedCodemodeSource, Codemo
         return fail("The @options line must be followed by JavaScript source on subsequent lines");
     }
     Ok(ParsedCodemodeSource { code: code.into(), options: parse_options(js_trim(directive))? })
+}
+
+/// Validate the entire JSON plan before any tool is called.
+#[cfg(not(feature = "compatibility"))]
+pub fn parse_codemode_source(input: &str) -> Result<ParsedCodemodeSource, CodemodeSourceError> {
+    let plan = crate::plan::Plan::parse(input)?;
+    let options =
+        CodemodeSourceOptions { timeout_ms: Some(plan.timeout_ms()), max_output_tokens: plan.max_output_tokens };
+    Ok(ParsedCodemodeSource { code: input.into(), options })
 }

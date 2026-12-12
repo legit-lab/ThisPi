@@ -69,10 +69,16 @@ pub fn supports_pi_logo() -> bool {
     !is_apple_terminal_session()
 }
 
-/// Text fallback for the logo: "Pi" in the logo's rust orange and copper.
+/// Product wordmark in the logo's rust orange and copper.
 pub fn pi_wordmark() -> String {
     let mode = theme().get_color_mode();
-    format!("{}P{RESET}{}i{RESET}", foreground_ansi(&rust(), mode), foreground_ansi(&copper(), mode))
+    let title = crate::resources::brand::app_title();
+    let orange = foreground_ansi(&rust(), mode);
+    if let Some(prefix) = title.strip_suffix("Pi") {
+        let copper = foreground_ansi(&copper(), mode);
+        return format!("\x1b[1m{orange}{prefix}{copper}Pi{RESET}");
+    }
+    format!("\x1b[1m{orange}{title}{RESET}")
 }
 
 #[cfg(test)]
@@ -87,5 +93,13 @@ mod tests {
         assert_eq!(plain(&pi_logo_lines()), ["▀▀█ ", "█▀ █"]);
         assert!(pi_logo_lines()[0].contains("\x1b[38;2;222;94;40m") || pi_logo_lines()[0].contains("\x1b[38;5;"));
         assert_eq!(plain(&pi_logo_large_lines()), ["██████", "██  ██", "████  ██", "██    ██"]);
+    }
+
+    #[test]
+    fn displays_product_wordmark_in_orange() {
+        let _theme = global_state();
+        let wordmark = pi_wordmark();
+        assert_eq!(plain(std::slice::from_ref(&wordmark)), [crate::resources::brand::app_title()]);
+        assert!(wordmark.contains("\x1b[38;2;222;94;40m") || wordmark.contains("\x1b[38;5;"));
     }
 }

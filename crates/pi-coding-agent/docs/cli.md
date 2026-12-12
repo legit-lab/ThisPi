@@ -4,6 +4,10 @@ Run `pi --help` to see all options. This page explains session working directori
 
 pi-rust also adds `--fast`. It turns on fast mode for one run. See [Fast mode](providers.md#fast-mode-pi-rust-extension).
 
+## Agent directory
+
+`pi --agent-dir <dir>` selects the profile for settings, authentication and resources. The flag overrides `PI_CODING_AGENT_DIR` and can appear before or after a subcommand. The last occurrence before `--` wins. When an interactive session uses a custom profile, its printed resume command includes the profile's absolute path.
+
 ## Shell completion
 
 `pi completion bash|zsh|fish|powershell` prints a completion script. The script completes options, subcommands, and file paths. For `--model` and `--provider`, the script gets the models of the built-in catalog and `models.json` from pi.

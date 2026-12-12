@@ -15,13 +15,13 @@ use std::process::Command;
 
 use version::{Bump, Change, Commit, Section, Version, classify, required_bump};
 
-const CHANGELOG_HEADER: &str = "# Changelog\n\nAll notable changes to pi-rust are documented here. Versions follow [Semantic Versioning](https://semver.org/); before 1.0, breaking changes bump the minor version.\n";
-const REPOSITORY: &str = "https://github.com/yannelli/pi-rust";
+const CHANGELOG_HEADER: &str = "# Changelog\n\nAll notable changes to ThisPi are documented here. Versions follow [Semantic Versioning](https://semver.org/); before 1.0, breaking changes bump the minor version.\n";
 
 fn usage() -> String {
     "usage: cargo xtask <command>
   plan [--bump auto|patch|minor|major] [--github-output]   next version from conventional commits
   prepare <version>                                        set the version, refresh Cargo.lock, update CHANGELOG.md
+                                                           set THISPI_RELEASE_REPO=owner/repo for commit links
   notes <version>                                          print the CHANGELOG.md section for a version
   check-tag <tag>                                          fail unless the tag matches the workspace version
   models <upstream-data-dir> [--out <path>]                regenerate crates/pi-ai/models.json from upstream
@@ -125,7 +125,22 @@ fn plan(bump: Option<Bump>) -> Result<Plan, String> {
     Ok(Plan { version, changes })
 }
 
-fn render_section(version: &Version, date: &str, changes: &[Change]) -> String {
+fn release_repository(repo: &str) -> Result<Option<&str>, String> {
+    if repo.is_empty() {
+        return Ok(None);
+    }
+    if let Some((owner, name)) = repo.split_once('/')
+        && !owner.is_empty()
+        && owner.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
+        && !matches!(name, "" | "." | "..")
+        && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte))
+    {
+        return Ok(Some(repo));
+    }
+    Err("THISPI_RELEASE_REPO must be a GitHub owner/repo".into())
+}
+
+fn render_section(version: &Version, date: &str, changes: &[Change], repository: Option<&str>) -> String {
     let mut text = format!("## [{version}] - {date}\n");
     for section in [Section::Breaking, Section::Added, Section::Changed, Section::Fixed] {
         let entries: Vec<String> = changes
@@ -134,7 +149,11 @@ fn render_section(version: &Version, date: &str, changes: &[Change]) -> String {
             .map(|change| {
                 let scope = change.scope.as_deref().map(|scope| format!("**{scope}:** ")).unwrap_or_default();
                 let short = &change.hash[..change.hash.len().min(7)];
-                format!("- {scope}{} ([{short}]({REPOSITORY}/commit/{}))", change.description, change.hash)
+                let reference = match repository {
+                    Some(repo) => format!("[{short}](https://github.com/{repo}/commit/{})", change.hash),
+                    None => format!("`{short}`"),
+                };
+                format!("- {scope}{} ({reference})", change.description)
             })
             .collect();
         if !entries.is_empty() {
@@ -203,6 +222,12 @@ fn run(args: &[String]) -> Result<(), String> {
         }
         Some("prepare") => {
             let version: Version = args.get(1).ok_or("prepare needs a version")?.parse()?;
+            let repository = match std::env::var("THISPI_RELEASE_REPO") {
+                Ok(repo) => repo,
+                Err(std::env::VarError::NotPresent) => String::new(),
+                Err(error) => return Err(format!("THISPI_RELEASE_REPO: {error}")),
+            };
+            let repository = release_repository(&repository)?;
             let changes: Vec<Change> = commits_since(last_tag().as_deref())?.iter().filter_map(classify).collect();
             if version != workspace_version()? {
                 set_workspace_version(&version)?;
@@ -219,7 +244,7 @@ fn run(args: &[String]) -> Result<(), String> {
             let changelog = std::fs::read_to_string(&path).unwrap_or_default();
             if section_notes(&changelog, &version).is_none() {
                 let date = git(&["log", "-1", "--format=%cs", "HEAD"])?.trim().to_string();
-                let updated = insert_section(&changelog, &render_section(&version, &date, &changes));
+                let updated = insert_section(&changelog, &render_section(&version, &date, &changes, repository));
                 std::fs::write(&path, updated).map_err(|error| error.to_string())?;
             }
             println!("Prepared v{version}");
@@ -277,14 +302,25 @@ mod tests {
         ];
         let first: Version = "0.1.0".parse().unwrap();
         let second: Version = "0.1.1".parse().unwrap();
-        let changelog = insert_section("", &render_section(&first, "2026-10-12", &changes[..1]));
-        let changelog = insert_section(&changelog, &render_section(&second, "2026-10-13", &changes));
+        let changelog = insert_section("", &render_section(&first, "2026-10-12", &changes[..1], None));
+        let repo = release_repository("owner/ThisPi").unwrap();
+        let changelog = insert_section(&changelog, &render_section(&second, "2026-10-13", &changes, repo));
         assert!(changelog.starts_with(CHANGELOG_HEADER));
         assert!(changelog.find("## [0.1.1]").unwrap() < changelog.find("## [0.1.0]").unwrap());
         let notes = section_notes(&changelog, &second).unwrap();
-        assert!(notes.contains("### Added\n\n- **tui:** picker ([abcdef1]"));
+        assert!(notes.contains("### Added\n\n- **tui:** picker"));
+        assert!(notes.contains("[abcdef1](https://github.com/owner/ThisPi/commit/abcdef1234)"));
         assert!(notes.contains("### Fixed\n\n- crash"));
         assert!(!notes.contains("0.1.0"));
-        assert!(section_notes(&changelog, &first).unwrap().contains("picker"));
+        assert!(section_notes(&changelog, &first).unwrap().contains("picker (`abcdef1`)"));
+    }
+
+    #[test]
+    fn release_repository_requires_an_owner_and_repo() {
+        assert_eq!(release_repository("").unwrap(), None);
+        assert_eq!(release_repository("Owner/ThisPi.rs").unwrap(), Some("Owner/ThisPi.rs"));
+        for repo in ["owner", "owner/", "/repo", "owner/..", "owner/repo/other", "https://github.com/owner/repo"] {
+            assert!(release_repository(repo).is_err(), "accepted an invalid release repository: {repo}");
+        }
     }
 }

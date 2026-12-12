@@ -15,6 +15,43 @@ use super::{
 use crate::providers::mock_server::{MockResponse, MockServer};
 use crate::types::Model;
 
+#[tokio::test]
+async fn pi_decision_round_trips_answers_and_rejects_an_invalid_probability() {
+    let answers = json!({
+        "action":{"type":"choice","choice":"accept","probabilities":{"accept":0.8},"confidence":0.8},
+        "score":{"type":"score","score":1.0,"confidence":0.7},
+        "enabled":{"type":"bool","probability":0.9}
+    });
+    let mut bad = answers.clone();
+    bad["enabled"]["probability"] = json!(2);
+    let mut server = MockServer::sequence(vec![
+        MockResponse::json(&json!({"answers":answers,"usage":{"input":4,"output":1},"responseId":"result"})),
+        MockResponse::json(&json!({"answers":bad})),
+    ])
+    .await;
+    let model = classifier_model("pi-decision", "radius", "fixture", &format!("{}/v1", server.base_url));
+    let context = context(json!({"state":{"question":"fixture"},"images":[],"questions":{
+        "action":{"type":"choice","instructions":"choose","criteria":{"accept":"yes","deny":"no"}},
+        "score":{"type":"score","instructions":"rate","criteria":["low","high"]},
+        "enabled":{"type":"bool","instructions":"check","criteria":{"true":"yes","false":"no"}}
+    }}));
+    let result =
+        classify(&model, &context, ClassifierOptions { session_id: Some("session".into()), ..with_key("test") }).await;
+    assert_eq!(result.stop_reason, ClassifierStopReason::Stop);
+    assert_eq!(result.response_id.as_deref(), Some("result"));
+    assert_eq!(result.usage.unwrap().total_tokens, 5);
+    assert_eq!(answers_json(&result), answers);
+    let request = server.request().await;
+    assert_eq!(request.path, "/v1/decision");
+    assert_eq!(request.body["options"], json!({"sessionId":"session"}));
+    assert_eq!(request.body["context"]["state"], json!({"question":"fixture"}));
+    assert!(request.body["context"].get("images").is_none());
+    let rejected = classify(&model, &context, with_key("test")).await;
+    assert_eq!(rejected.stop_reason, ClassifierStopReason::Error);
+    assert!(rejected.answers.is_empty());
+    assert_eq!(rejected.error_message.as_deref(), Some("Pi Decision returned out-of-range probability for enabled: 2"));
+}
+
 fn approval_context() -> ClassifierContext {
     context(json!({
         "state": { "text": "yes" },

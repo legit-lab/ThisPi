@@ -49,8 +49,15 @@ use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 pub use self::bash::BashResult;
+#[cfg(feature = "compatibility")]
 pub(crate) use self::builtins::factory_definition;
-pub use self::builtins::{BUILTIN_EXTENSIONS, McpSessionOptions, NotifyFn, NotifyLevel};
+pub use self::builtins::{
+    BUILTIN_EXTENSIONS, BoardMessage, ChannelInfo, CompactV2SlashCommand, FeedbackAck, McpSessionOptions, MemberRole,
+    MemberState, ModelQuotaView, NotifyFn, NotifyLevel, OverviewAttention, OverviewItem, OverviewPhase, OverviewRef,
+    OverviewWorkstream, SwarmMemberSnapshot, SwarmOverview, SwarmSlashCommand, SwarmSnapshot, SwarmStep,
+    SwarmStepStatus, WakeMode, WorkspaceMode, format_duration, parse_compact_v2_slash, parse_swarm_slash,
+    single_line_excerpt,
+};
 pub use self::cache::CacheWarmingDecider;
 pub use self::events::{AgentSessionEvent, CompactionReason, SummarizationSource, compaction_result_json};
 pub use self::extension_hooks::RequestHooksSlot;
@@ -107,6 +114,7 @@ pub(crate) struct RunState {
     pub pending_custom: Vec<Message>,
     pub pending_bash: Vec<Message>,
     pub run_active: bool,
+    pub prompt_preflights: usize,
     /// `pi.sendUserMessage` prompts started in the background and not finished yet.
     pub pending_extension_prompts: usize,
     /// `agent_settled` handlers are running; prompts and turn-starting messages wait for them
@@ -379,6 +387,8 @@ impl AgentSession {
         }
         self.request_abort();
         self.abort_bash();
+        self.dispose_compact_v2();
+        self.dispose_swarm();
         self.cache_warmer.cancel();
         if let Some(manager) = self.stop_mcp()
             && let Ok(handle) = tokio::runtime::Handle::try_current()

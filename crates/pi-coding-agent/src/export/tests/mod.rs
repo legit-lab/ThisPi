@@ -1,4 +1,6 @@
 mod markdown;
+#[cfg(not(feature = "compatibility"))]
+mod native_html;
 mod pi_rust_share;
 mod session;
 mod share;

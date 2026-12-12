@@ -299,6 +299,39 @@ impl RpcServer {
             return None;
         }
         let (name, args) = split_slash_command(text)?;
+        if let Some(cmd) = crate::agent_session::parse_compact_v2_slash(text)
+            && session.builtin_extension_enabled("compactv2")
+        {
+            return match cmd {
+                crate::agent_session::CompactV2SlashCommand::Run(instructions) => {
+                    match session.compact_v2(instructions.as_deref()).await {
+                        Ok(result) => {
+                            let after = result.estimated_tokens_after.unwrap_or(0);
+                            Some(format!("Compacted with CompactV2 ({} -> ~{after} tokens).", result.tokens_before))
+                        }
+                        Err(err) => Some(format!("CompactV2 failed: {err}")),
+                    }
+                }
+                other => session.apply_compact_v2_command(&other),
+            };
+        }
+        if let Some(cmd) = crate::agent_session::parse_swarm_slash(text)
+            && session.builtin_extension_enabled("swarm")
+        {
+            return match cmd {
+                crate::agent_session::SwarmSlashCommand::Run(_) => None,
+                crate::agent_session::SwarmSlashCommand::Status => Some(session.swarm_status_text()),
+                crate::agent_session::SwarmSlashCommand::Board(since) => Some(session.swarm_board_text(since)),
+                crate::agent_session::SwarmSlashCommand::Overview => Some(session.swarm_overview_text()),
+                crate::agent_session::SwarmSlashCommand::Feedback(text) => Some(session.swarm_feedback_text(&text)),
+                crate::agent_session::SwarmSlashCommand::Inspect(member) => Some(session.swarm_inspect_text(&member)),
+                crate::agent_session::SwarmSlashCommand::Kill(member) => Some(session.swarm_kill_text(&member)),
+                crate::agent_session::SwarmSlashCommand::StopAll => Some(session.swarm_stop_all_text()),
+            };
+        }
+        if name == "todos" && session.builtin_extension_enabled("todo") {
+            return Some(if args.is_empty() { session.todo_list_text() } else { "Usage: /todos".into() });
+        }
         if SESSION_COMMANDS.iter().any(|command| command.name == name) {
             return run_session_command(session, name, args);
         }

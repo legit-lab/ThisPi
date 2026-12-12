@@ -1,13 +1,11 @@
-//! The share service question (pi-rust): the first interactive `/share` asks whether to keep
-//! upstream pi's pi.dev services, the default of a drop-in replacement, or to share to a
-//! pi-rust.com account. Nothing asks at startup, and other modes keep the pi.dev default.
+//! The first-use `/share` choice when a compatible share service is configured.
 
 use crate::settings::SettingsManager;
 use crate::settings::schema::{SessionShareDestination, SessionShareViewer};
 
 pub const SHARE_SERVICE_TITLE: &str = "Where should /share send your sessions?\nChange it later in /settings.";
-pub const SHARE_SERVICE_PI_DEV: &str = "pi.dev: as upstream pi (a Radius account, or GitHub gists viewed on pi.dev)";
-pub const SHARE_SERVICE_PI_RUST: &str = "pi-rust.com: your pi-rust.com account";
+pub const SHARE_SERVICE_PI_DEV: &str = "Radius if signed in, otherwise GitHub Gist";
+pub const SHARE_SERVICE_PI_RUST: &str = "Configured share service (PI_SHARE_URL)";
 
 /// The service the user picked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,14 +28,12 @@ pub fn parse_share_service(option: Option<&str>) -> Option<ShareService> {
     }
 }
 
-/// Whether `/share` asks first: until `sessionShareViewer` or `sessionShareDestination` is set.
-pub fn should_ask_share_service(settings: &SettingsManager) -> bool {
-    !settings.session_share_service_chosen()
+/// Ask only when both routes are available and the user has yet to choose a service.
+pub fn should_ask_share_service(settings: &SettingsManager, share_origin: Option<&str>) -> bool {
+    share_origin.is_some() && !settings.session_share_service_chosen()
 }
 
-/// Saves the answer. pi.dev keeps upstream's `auto` (Radius when signed in, else a gist) with gist
-/// links on pi.dev. pi-rust.com shares to the pi-rust.com account (sign-in on the first `/share`)
-/// and opens gist links there.
+/// Saves the choice with the existing viewer and destination setting values.
 pub fn apply_share_service(settings: &SettingsManager, service: ShareService) {
     let (viewer, destination) = match service {
         ShareService::PiDev => (SessionShareViewer::PiDev, SessionShareDestination::Auto),
@@ -55,13 +51,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn asks_until_either_share_setting_is_set() {
-        assert!(should_ask_share_service(&SettingsManager::in_memory(json!({}))));
-        assert!(!should_ask_share_service(&SettingsManager::in_memory(json!({"sessionShareViewer": "pi.dev"}))));
-        assert!(!should_ask_share_service(&SettingsManager::in_memory(json!({"sessionShareDestination": "gist"}))));
+    fn asks_only_with_a_configured_service_and_no_share_setting() {
+        let origin = Some("https://share.test");
         let settings = SettingsManager::in_memory(json!({}));
+        assert!(!should_ask_share_service(&settings, None));
+        assert!(should_ask_share_service(&settings, origin));
+        let viewer = SettingsManager::in_memory(json!({"sessionShareViewer": "pi.dev"}));
+        assert!(!should_ask_share_service(&viewer, origin));
+        let destination = SettingsManager::in_memory(json!({"sessionShareDestination": "gist"}));
+        assert!(!should_ask_share_service(&destination, origin));
         apply_share_service(&settings, ShareService::PiDev);
-        assert!(!should_ask_share_service(&settings));
+        assert!(!should_ask_share_service(&settings, origin));
     }
 
     #[test]

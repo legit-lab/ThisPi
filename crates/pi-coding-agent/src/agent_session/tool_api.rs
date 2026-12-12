@@ -194,6 +194,11 @@ impl AgentSession {
         tools.apply_to_prompt(&mut options);
         drop(tools);
         options.context_exposure = self.settings().context_exposure();
+        if let Some(prompt) = self.swarm_coordinator_prompt() {
+            options.sections.push(("swarm_coordinator".into(), prompt.into()));
+        } else {
+            options.sections.retain(|(name, _)| name != "swarm_coordinator");
+        }
         options
     }
 

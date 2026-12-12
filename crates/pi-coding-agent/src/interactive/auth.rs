@@ -53,10 +53,10 @@ fn login_completion_options(providers: &[AuthSelectorProvider]) -> Vec<(AuthSele
     options
 }
 
-/// The `/logout` entry of the pi-rust.com account that `/share` signed in to.
+/// The `/logout` entry for the stored share account. Keep its existing selector identifier.
 fn pi_rust_logout_entry() -> LoginProvider {
     LoginProvider {
-        id: ACCOUNT_LABEL.into(),
+        id: "pi-rust.com".into(),
         name: ACCOUNT_LABEL.into(),
         auth_type: AuthType::OAuth,
         login_label: None,
@@ -464,8 +464,7 @@ impl InteractiveMode {
         }
     }
 
-    /// `/logout`: remove a credential saved by `/login`, or the pi-rust.com account that `/share`
-    /// signed in to (pi-rust extension).
+    /// `/logout` removes a credential saved by `/login` or the account saved by `/share`.
     pub(super) fn show_logout_selector(&self) {
         let runtime = self.session().model_runtime().clone();
         let pi_rust = load_account(&self.agent_dir);

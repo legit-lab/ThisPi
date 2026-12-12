@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 use anyhow::bail;
 
 use super::glob::expand_package_glob;
-use super::manifest::{NATIVE_MANIFEST_ENTRY, native_commands, read_pi_manifest};
+use super::manifest::{
+    NATIVE_MANIFEST_ENTRY, PiManifest, native_extension_paths, read_pi_manifest, resolve_package_changelog_path,
+};
 use super::npm::installed_npm_matches;
 use super::settings_ops::package_source_text;
 use super::source::{ParsedSource, parse_source};
@@ -69,13 +71,12 @@ fn expand_native(file: PathBuf) -> Vec<PathBuf> {
     if file.file_name().is_none_or(|name| name != NATIVE_MANIFEST_ENTRY) {
         return vec![file];
     }
-    native_commands(&file).into_iter().map(|command| PathBuf::from(command.extension_path)).collect()
+    native_extension_paths(&file)
 }
 
 /// Files a package offers for `kind` after its own manifest overrides.
-fn collect_manifest_files(root: &Path, kind: ResourceType) -> Vec<PathBuf> {
-    let manifest = read_pi_manifest(&root.join("package.json"));
-    if let Some(entries) = manifest.as_ref().and_then(|manifest| manifest.entries(kind)).filter(|e| !e.is_empty()) {
+fn collect_manifest_files(root: &Path, kind: ResourceType, manifest: Option<&PiManifest>) -> Vec<PathBuf> {
+    if let Some(entries) = manifest.and_then(|manifest| manifest.entries(kind)).filter(|e| !e.is_empty()) {
         let files = collect_files_from_manifest_entries(entries, root, kind);
         let overrides: Vec<String> = entries.iter().filter(|entry| is_override(entry)).cloned().collect();
         if overrides.is_empty() {
@@ -103,9 +104,14 @@ fn add_manifest_entries(
     }
 }
 
-fn collect_default_resources(acc: &mut ResourceAccumulator, root: &Path, kind: ResourceType, metadata: &PathMetadata) {
-    let manifest = read_pi_manifest(&root.join("package.json"));
-    if let Some(entries) = manifest.as_ref().and_then(|manifest| manifest.entries(kind)) {
+fn collect_default_resources(
+    acc: &mut ResourceAccumulator,
+    root: &Path,
+    kind: ResourceType,
+    metadata: &PathMetadata,
+    manifest: Option<&PiManifest>,
+) {
+    if let Some(entries) = manifest.and_then(|manifest| manifest.entries(kind)) {
         add_manifest_entries(acc, entries, root, kind, metadata);
         return;
     }
@@ -121,14 +127,17 @@ pub(crate) fn collect_package_resources(
     acc: &mut ResourceAccumulator,
     root: &Path,
     filter: Option<&PackageFilter>,
-    metadata: &PathMetadata,
+    metadata: &mut PathMetadata,
 ) -> bool {
+    let manifest = read_pi_manifest(&root.join("package.json"));
+    let manifest = manifest.as_ref();
+    metadata.changelog_path = resolve_package_changelog_path(root, manifest.and_then(|m| m.changelog_path.as_deref()));
     if let Some(filter) = filter {
         for kind in ResourceType::ALL {
             let patterns = filter_entries(filter, kind);
             if filter.autoload == Some(false) {
                 let files = match patterns {
-                    Some(patterns) if !patterns.is_empty() => collect_manifest_files(root, kind),
+                    Some(patterns) if !patterns.is_empty() => collect_manifest_files(root, kind, manifest),
                     _ => continue,
                 };
                 let patterns = patterns.cloned().unwrap_or_default();
@@ -139,19 +148,21 @@ pub(crate) fn collect_package_resources(
                     }
                 }
             } else if let Some(patterns) = patterns {
-                let files = collect_manifest_files(root, kind);
+                let files = collect_manifest_files(root, kind, manifest);
                 let enabled = apply_patterns(&files, patterns, root);
                 for file in files {
                     let is_enabled = !patterns.is_empty() && enabled.contains(&file);
                     acc.add(kind, file, metadata.clone(), is_enabled);
                 }
             } else {
-                collect_default_resources(acc, root, kind, metadata);
+                collect_default_resources(acc, root, kind, metadata, manifest);
             }
         }
         return true;
     }
-    if let Some(manifest) = read_pi_manifest(&root.join("package.json")) {
+    if let Some(manifest) =
+        manifest.filter(|manifest| ResourceType::ALL.iter().any(|kind| manifest.entries(*kind).is_some()))
+    {
         for kind in ResourceType::ALL {
             if let Some(entries) = manifest.entries(kind) {
                 add_manifest_entries(acc, entries, root, kind, metadata);
@@ -409,7 +420,7 @@ impl PackageManager {
             };
             metadata.base_dir = Some(installed.clone());
             metadata.package_root = Some(installed.clone());
-            collect_package_resources(acc, &installed, filter, &metadata);
+            collect_package_resources(acc, &installed, filter, &mut metadata);
         }
         Ok(())
     }
@@ -433,7 +444,7 @@ pub(crate) fn resolve_local_package(
         Some((_, true)) => {
             metadata.base_dir = Some(resolved.clone());
             metadata.package_root = Some(resolved.clone());
-            if !collect_package_resources(acc, &resolved, filter, &metadata) {
+            if !collect_package_resources(acc, &resolved, filter, &mut metadata) {
                 acc.add(ResourceType::Extensions, resolved, metadata, true);
             }
         }

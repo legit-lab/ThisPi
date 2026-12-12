@@ -1,10 +1,15 @@
 //! The `pi` key of a package's `package.json` (upstream `core/pi-manifest.ts`), gallery
 //! metadata, and the host-provided dependency rules of `docs/packages.md`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
+
+use super::marketplace_install::{MANAGED_KEY, ManagedMetadata};
+
+mod native_format;
+pub(crate) use native_format::validate_native_program;
 
 use crate::resources::{ResolvedResource, ResourceType};
 
@@ -16,6 +21,7 @@ pub struct PiManifest {
     pub skills: Option<Vec<String>>,
     pub prompts: Option<Vec<String>>,
     pub themes: Option<Vec<String>>,
+    pub changelog_path: Option<String>,
     /// Gallery preview image and video.
     pub image: Option<String>,
     pub video: Option<String>,
@@ -66,6 +72,13 @@ pub fn read_pi_manifest(package_json: &Path) -> Option<PiManifest> {
     let package = read_package_json(package_json)?;
     let pi = package.as_object()?.get("pi")?.as_object()?;
     let text = |key: &str| pi.get(key).and_then(Value::as_str).map(String::from);
+    if pi.contains_key("plugin") {
+        return Some(PiManifest {
+            extensions: Some(vec![NATIVE_MANIFEST_ENTRY.into()]),
+            changelog_path: text("changelogPath"),
+            ..PiManifest::default()
+        });
+    }
     let mut extensions = string_list(pi.get("extensions"));
     if !native_entries(&package).is_empty() {
         extensions.get_or_insert_with(Vec::new).push(NATIVE_MANIFEST_ENTRY.into());
@@ -75,9 +88,41 @@ pub fn read_pi_manifest(package_json: &Path) -> Option<PiManifest> {
         skills: string_list(pi.get("skills")),
         prompts: string_list(pi.get("prompts")),
         themes: string_list(pi.get("themes")),
+        changelog_path: text("changelogPath"),
         image: text("image"),
         video: text("video"),
     })
+}
+
+pub(super) const DEFAULT_CHANGELOG_PATH: &str = "CHANGELOG.md";
+
+pub(crate) fn contained_package_file(root: &Path, path: &Path) -> Option<PathBuf> {
+    let root = root.canonicalize().ok()?;
+    let file = path.canonicalize().ok()?;
+    (file != root && file.starts_with(&root) && file.is_file()).then_some(file)
+}
+
+pub(super) fn resolve_package_changelog_path(root: &Path, configured: Option<&str>) -> Option<PathBuf> {
+    let configured = configured.unwrap_or(DEFAULT_CHANGELOG_PATH);
+    if configured.is_empty() {
+        return None;
+    }
+    let candidate = crate::resources::paths::normalize(&root.join(configured));
+    contained_package_file(root, &candidate).map(|_| candidate)
+}
+
+pub(super) fn native_extension_paths(package_json: &Path) -> Vec<PathBuf> {
+    let Some(package) = read_package_json(package_json) else { return Vec::new() };
+    let root = package_json.parent().unwrap_or(Path::new("."));
+    if package.pointer("/pi/plugin").is_some() {
+        return match super::plugin_manifest::PluginManifest::read(root) {
+            Ok(manifest) if manifest.pi.plugin.sha256.is_some() => {
+                vec![PathBuf::from(format!("native:{0}/{0}", manifest.name))]
+            }
+            _ => Vec::new(),
+        };
+    }
+    declared_native_commands(&package, root).map(|command| PathBuf::from(command.extension_path)).collect()
 }
 
 /// The extension entry that stands for a package's `pi.native` programs.
@@ -115,6 +160,8 @@ pub struct NativeCommand {
     pub program: PathBuf,
     pub args: Vec<String>,
     pub env: BTreeMap<String, String>,
+    pub permissions: Option<BTreeSet<String>>,
+    pub plugin_id: Option<String>,
 }
 
 /// The program of `command`: relative paths start at `dir`; Windows programs get `.exe`.
@@ -127,22 +174,85 @@ fn file_name(path: &Path) -> String {
     path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
+fn checked_program(command: NativeCommand) -> anyhow::Result<NativeCommand> {
+    #[cfg(not(feature = "compatibility"))]
+    validate_native_program(&command.program)?;
+    Ok(command)
+}
+
+fn declared_native_commands(package: &Value, dir: &Path) -> impl Iterator<Item = NativeCommand> {
+    let name = package.get("name").and_then(Value::as_str).map(String::from).unwrap_or_else(|| file_name(dir));
+    native_entries(package).into_iter().map(move |entry| {
+        let program = native_program(dir, &entry.command);
+        let stem = program.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
+        let label = entry.args.first().map(|arg| file_name(Path::new(arg))).filter(|arg| !arg.is_empty());
+        NativeCommand {
+            extension_path: format!("native:{name}/{}", label.unwrap_or(stem)),
+            program,
+            args: entry.args,
+            env: entry.env,
+            permissions: None,
+            plugin_id: None,
+        }
+    })
+}
+
+fn marketplace_command(package: &Value, dir: &Path, metadata: &Value) -> anyhow::Result<NativeCommand> {
+    use anyhow::{Context, bail};
+
+    let metadata: ManagedMetadata = serde_json::from_value(metadata.clone())?;
+    let plugin_id = package.pointer("/piMarketplace/name").and_then(Value::as_str).context("Missing plugin ID")?;
+    super::plugin_manifest::validate_id(plugin_id)?;
+    let mut declared = declared_native_commands(package, dir);
+    let mut command = declared.next().context("Missing managed marketplace entry point")?;
+    if declared.next().is_some() || !command.env.is_empty() {
+        bail!("Managed marketplace plugins need one command with no environment overrides");
+    }
+    metadata.verify(&command.program)?;
+    command.permissions = Some(metadata.permissions);
+    command.plugin_id = Some(plugin_id.into());
+    checked_program(command)
+}
+
 /// The native programs of the `package.json` at `package_json`.
 pub fn native_commands(package_json: &Path) -> Vec<NativeCommand> {
     let Some(package) = read_package_json(package_json) else { return Vec::new() };
     let dir = package_json.parent().unwrap_or(Path::new("."));
-    let name = package.get("name").and_then(Value::as_str).map(String::from).unwrap_or_else(|| file_name(dir));
-    native_entries(&package)
-        .into_iter()
-        .map(|entry| {
-            let program = native_program(dir, &entry.command);
-            let stem = program.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
-            let label = entry.args.first().map(|arg| file_name(Path::new(arg))).filter(|arg| !arg.is_empty());
-            NativeCommand {
-                extension_path: format!("native:{name}/{}", label.unwrap_or(stem)),
-                program,
-                args: entry.args,
-                env: entry.env,
+    if package.pointer("/pi/plugin").is_some() {
+        let result = super::plugin_manifest::PluginManifest::read(dir).and_then(|manifest| {
+            manifest.verified_binary(dir)?;
+            checked_program(NativeCommand {
+                extension_path: format!("native:{0}/{0}", manifest.name),
+                program: manifest.binary_path(dir),
+                args: Vec::new(),
+                env: BTreeMap::new(),
+                permissions: Some(manifest.pi.plugin.permissions),
+                plugin_id: Some(manifest.name),
+            })
+        });
+        return match result {
+            Ok(command) => vec![command],
+            Err(error) => {
+                eprintln!("Plugin {} skipped: {error:#}", package_json.display());
+                Vec::new()
+            }
+        };
+    }
+    if let Some(metadata) = package.get(MANAGED_KEY) {
+        return match marketplace_command(&package, dir, metadata) {
+            Ok(command) => vec![command],
+            Err(error) => {
+                eprintln!("Marketplace plugin {} skipped: {error:#}", package_json.display());
+                Vec::new()
+            }
+        };
+    }
+    declared_native_commands(&package, dir)
+        .filter_map(|command| match checked_program(command) {
+            Ok(command) => Some(command),
+            Err(error) => {
+                eprintln!("Native extension in {} skipped: {error:#}", package_json.display());
+                None
             }
         })
         .collect()

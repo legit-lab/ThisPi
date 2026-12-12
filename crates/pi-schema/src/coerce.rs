@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use regex::Regex;
 use serde_json::{Map, Value};
 
-use super::check::{Checker, matches_type};
+use super::check::{Checker, Reference, matches_type};
 use super::convert::{
     changed, coerce_primitive, convert_literal, number_value, try_boolean, try_null, try_number, try_string,
 };
@@ -53,7 +53,10 @@ pub(crate) struct Coercer<'a> {
 
 impl<'a> Coercer<'a> {
     pub fn new(root: &'a Value) -> Self {
-        let checker = Checker::new(root).rejecting_unresolved_refs();
+        Self::with_checker(root, Checker::new(root).rejecting_unresolved_refs())
+    }
+
+    pub(crate) fn with_checker(root: &'a Value, checker: Checker<'a>) -> Self {
         Self { root, checker, entered: Vec::new(), cuts: 0, memo: HashMap::new() }
     }
 
@@ -128,7 +131,7 @@ impl<'a> Coercer<'a> {
     fn convert(&mut self, node: &'a Value, value: &Value) -> Option<Value> {
         let Value::Object(schema) = node else { return None };
         if let Some(reference) = schema.get("$ref").and_then(Value::as_str) {
-            let target = self.checker.resolve(reference)?;
+            let target = self.checker.resolve(node, reference, Reference::Static)?;
             return if target.is_object() { self.reenter(target, value, true) } else { None };
         }
         self.convert_node(node, schema, value)

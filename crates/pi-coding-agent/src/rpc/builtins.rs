@@ -70,6 +70,36 @@ pub(crate) fn unbind_builtins(session: &AgentSession) {
 /// `builtin:<name>` path, so upstream clients parse them.
 pub fn builtin_commands(session: &AgentSession) -> Vec<RpcSlashCommand> {
     let mut commands: Vec<RpcSlashCommand> = mcp_command(session).into_iter().collect();
+    if session.builtin_extension_enabled("compactv2") {
+        commands.push(RpcSlashCommand {
+            name: "compactv2".into(),
+            description: Some(
+                "Fast OpenCode v2 cache-preserving compaction (/compactv2 [instructions|status|auto|background|thinking|keep|reserve|lead|model|reset])"
+                    .into(),
+            ),
+            source: RpcCommandSource::Extension,
+            source_info: create_synthetic_source_info("builtin:compactv2", "builtin", None, None),
+        });
+    }
+    if session.builtin_extension_enabled("swarm") {
+        commands.push(RpcSlashCommand {
+            name: "swarm".into(),
+            description: Some(
+                "Start or manage an agent swarm (/swarm <task|status|board|overview|feedback|inspect|kill|stop>)"
+                    .into(),
+            ),
+            source: RpcCommandSource::Extension,
+            source_info: create_synthetic_source_info("builtin:swarm", "builtin", None, None),
+        });
+    }
+    if session.builtin_extension_enabled("todo") {
+        commands.push(RpcSlashCommand {
+            name: "todos".into(),
+            description: Some("Show the current session’s tasks".into()),
+            source: RpcCommandSource::Extension,
+            source_info: create_synthetic_source_info("builtin:todo", "builtin", None, None),
+        });
+    }
     commands.extend(HEADLESS_COMMANDS.iter().chain(&SESSION_COMMANDS).map(|command| {
         let path = format!("{BUILTIN_PATH_PREFIX}{}", command.name);
         RpcSlashCommand {

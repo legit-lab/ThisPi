@@ -2,7 +2,7 @@
 
 Created 2026-10-29. Last updated 2026-11-02.
 
-A native extension is a program that pi starts as a child process. pi and the child exchange JSON-RPC 2.0 messages. The built-in bridge (`crates/pi-coding-agent/src/extensions/js/native*.js`) runs in the extension runtime and maps each message onto the `pi` and `ctx` objects of the JavaScript extension API. The Rust SDK is `crates/pi-ext-sdk` in `yannelli/pi-rust-extensions`.
+A native extension is a program that pi starts as a child process. pi and the child exchange JSON-RPC 2.0 messages. Native uses `crates/pi-coding-agent/src/extensions/native_host.rs`. Compatibility uses the `extensions/js/native*.js` bridge. The Rust SDK is `crates/pi-ext-sdk` in `yannelli/pi-rust-extensions`. See the [Native parity ledger](../PARITY.md#phase-4-native-profile) for host differences.
 
 ## Manifest
 
@@ -20,7 +20,7 @@ A package declares native extensions in `package.json`:
 ```
 
 - `command`: an absolute path, or a path relative to the package directory. On Windows pi adds `.exe` when the name has no extension.
-- `args` and `env` are optional. pi adds `env` to its own environment.
+- `args` and `env` are optional. Native filters inherited variables and overrides through a small environment allowlist. It sets `PI_CODING_AGENT_DIR` to the host's active agent directory so SDK code can read profile settings before `initialize`. Compatibility applies the inherited contract for legacy packages and filters managed package environments.
 - Each entry loads as one extension. Its extension path is `native:<package name>/<args[0] or file name>`.
 - `--extension <file>` and the settings `extensions` list also accept an executable file that is not `.ts` or `.js`. Its path is `native:<file name>`.
 
@@ -33,6 +33,7 @@ A package declares native extensions in `package.json`:
   - `info:` and `debug:` lines show as status lines.
   - Other lines show as warnings.
 - Both sides send requests, responses, and notifications. Each side numbers its own request ids.
+- ThisPi limits lines to 8 MiB, outstanding requests to 32 per direction, and outgoing writes to a bounded backlog. It rejects an oversized outgoing message and stops a child that sends an oversized stdout line. Stderr lines over 64 KiB are discarded.
 - `$/cancelRequest` `{ "id": <request id> }` cancels a request of the other side. The receiver still answers it: with a result, or with error `-32800`.
 - An extension-to-host method sent as a notification (no `id`) runs, and the host drops its result.
 
@@ -46,9 +47,10 @@ Error codes:
 | `-32602` | invalid params |
 | `-32603` | internal error |
 | `-32800` | cancelled |
+| `-32000` | too many in-flight messages |
 | `-32001` | no UI |
 | `-32002` | no context (no event reached the extension within 30 seconds) |
-| `-32003` | the project is not trusted |
+| `-32003` | the project is not trusted or the managed plugin lacks permission |
 | `-32004` | the MCP server is not connected |
 | `-32005` | timed out |
 

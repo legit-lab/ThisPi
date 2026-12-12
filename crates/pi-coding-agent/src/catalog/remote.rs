@@ -1,7 +1,7 @@
 //! The model catalog overlay for built-in providers: newer models are fetched from
 //! `/api/models/providers/<id>`, cached in `models-store.json` with their `ETag`, and merged
-//! over the bundled list (upstream `core/remote-catalog-provider.ts`). pi-rust.com serves the
-//! catalog for pi-rust releases; upstream uses pi.dev.
+//! over the bundled list (upstream `core/remote-catalog-provider.ts`). The network overlay
+//! needs an explicitly configured catalog server.
 
 use std::collections::HashMap;
 use std::sync::RwLock;
@@ -9,13 +9,13 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use pi_ai::Model;
+use pi_ai::auth::Credential;
 use serde_json::Value;
 
-use super::refresh::{DynamicCatalog, Persist, RefreshContext};
+use super::refresh::{DynamicCatalog, Persist, RefreshContext, RefreshCredentials};
 use super::store::{KNOWN_MODEL_TYPES, ModelsStoreEntry, model_type};
 use crate::platform::http::{FetchRetryOptions, VERSION, fetch_with_retry, pi_user_agent};
 
-pub const DEFAULT_CATALOG_BASE_URL: &str = "https://pi-rust.com";
 /// Stored catalogs younger than this are not fetched again unless forced.
 pub const REMOTE_CATALOG_REFRESH_INTERVAL_MS: i64 = 4 * 60 * 60 * 1000;
 const ATTEMPT_TIMEOUT: Duration = Duration::from_millis(4_000);
@@ -158,7 +158,7 @@ pub(super) async fn read_catalog(provider_id: &str, response: reqwest::Response)
 /// The catalog overlay of one built-in provider.
 pub struct RemoteCatalogOverlay {
     provider_id: String,
-    base_url: String,
+    base_url: Option<String>,
     local_generated_at: Option<i64>,
     client: reqwest::Client,
     dynamic: RwLock<Vec<Model>>,
@@ -168,7 +168,7 @@ impl RemoteCatalogOverlay {
     pub fn new(provider_id: impl Into<String>, base_url: Option<&str>, local_generated_at: Option<i64>) -> Self {
         Self {
             provider_id: provider_id.into(),
-            base_url: base_url.unwrap_or(DEFAULT_CATALOG_BASE_URL).trim_end_matches('/').to_string(),
+            base_url: base_url.map(|url| url.trim_end_matches('/').to_string()),
             local_generated_at,
             client: pi_ai::http::shared_client(),
             dynamic: RwLock::new(Vec::new()),
@@ -200,6 +200,17 @@ impl DynamicCatalog for RemoteCatalogOverlay {
         merge_models(builtin, &self.overlay_models())
     }
 
+    async fn resolve_credential(
+        &self,
+        stored: Option<&Credential>,
+        credentials: &dyn RefreshCredentials,
+    ) -> anyhow::Result<Option<Credential>> {
+        if self.base_url.is_none() {
+            return Ok(None);
+        }
+        credentials.resolve(self.provider_id(), stored).await
+    }
+
     async fn refresh(&self, context: &RefreshContext<'_>) -> anyhow::Result<()> {
         let stored = context.stored;
         let mut restored = remote_models(stored, self.local_generated_at);
@@ -208,6 +219,7 @@ impl DynamicCatalog for RemoteCatalogOverlay {
             return Ok(());
         }
         self.set_dynamic(restored);
+        let Some(base_url) = self.base_url.as_deref() else { return Ok(()) };
         if !context.allow_network || context.cancel.is_cancelled() {
             return Ok(());
         }
@@ -220,8 +232,7 @@ impl DynamicCatalog for RemoteCatalogOverlay {
         }
         // Revalidate only when a cached body backs the validator, so a 304 cannot empty the overlay.
         let validator = stored.filter(|entry| !entry.models.is_empty()).and_then(|entry| entry.etag.as_deref());
-        let response =
-            request_catalog(&self.client, &self.base_url, &self.provider_id, validator, context.cancel).await?;
+        let response = request_catalog(&self.client, base_url, &self.provider_id, validator, context.cancel).await?;
         if context.cancel.is_cancelled() {
             return Ok(());
         }

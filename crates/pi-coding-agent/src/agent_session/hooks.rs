@@ -105,6 +105,13 @@ fn finish_turn_hook(weak: Weak<AgentSession>) -> FinishTurnFn {
         let weak = weak.clone();
         async move {
             let session = weak.upgrade()?;
+            if turn.tool_results.iter().any(|result| {
+                result.tool_name == "swarm_wait"
+                    && !result.is_error
+                    && result.details.as_ref().is_some_and(|details| details["swarmParked"] == true)
+            }) {
+                return Some(AgentTurnDecision::End);
+            }
             let continued = session.finish_turn_boundary(turn.message, turn.tool_results).await;
             continued.then_some(AgentTurnDecision::Continue)
         }
@@ -160,7 +167,7 @@ fn force_system_prompt(messages: Vec<Message>, forced: String) -> Vec<Message> {
 /// The SDK `agent.beforeToolCall` decides a call first; nested calls skip it, as upstream.
 /// A call then waits for the MCP servers it needs (upstream MCP `tool_call` handler).
 /// Extension `tool_call` handlers run after the wait and may block or edit the call.
-fn before_tool_call_hook(weak: Weak<AgentSession>) -> BeforeToolCallFn {
+pub(super) fn before_tool_call_hook(weak: Weak<AgentSession>) -> BeforeToolCallFn {
     Arc::new(move |call, cancel| {
         let weak = weak.clone();
         async move {

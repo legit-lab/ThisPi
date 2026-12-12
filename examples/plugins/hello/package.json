@@ -1,0 +1,18 @@
+{
+  "name": "hello",
+  "version": "0.1.0",
+  "description": "Greet by name from a tool or slash command",
+  "author": "ThisPi contributors",
+  "license": "MIT",
+  "pi": {
+    "native": [{"command": "bin/hello"}],
+    "plugin": {
+      "schemaVersion": 1,
+      "protocolVersion": 1,
+      "sdkVersion": "0.5.28",
+      "minPiVersion": "0.12.45",
+      "capabilities": ["tools", "commands", "events"],
+      "permissions": []
+    }
+  }
+}

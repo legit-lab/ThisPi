@@ -84,8 +84,8 @@ The pi-js Node tests skip with a message when no Node 22 or later is found. Set 
 
 ```sh
 cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test -p pi-js --locked --no-fail-fast
+cargo clippy -p pi-js --all-targets --locked -- -D warnings
+cargo test -p pi-js --locked --test integration -- <relevant-filter>
 cargo zigbuild --target x86_64-pc-windows-gnu -p pi-js --tests
 cargo zigbuild --target armv7-unknown-linux-musleabihf -p pi-js
 ```

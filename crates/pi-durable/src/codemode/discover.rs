@@ -2,7 +2,7 @@
 //! data, so a replay sees what the first run saw; and a script's call of a `models` global as a tool call.
 
 use pi_codemode::tool_search::{ToolSearchDocument, search_tools};
-use pi_codemode::{CodemodeCallTarget, CodemodeHostCall, to_codemode_identifier};
+use pi_codemode::{CODEMODE_COMPATIBILITY, CodemodeCallTarget, CodemodeHostCall, to_codemode_identifier};
 use serde_json::{Map, Value, json};
 
 use super::docs::{CodemodeStart, DeclaredNamespace, DeclaredTool};
@@ -44,8 +44,12 @@ pub(super) fn discover(start: &CodemodeStart, call: &CodemodeHostCall) -> Result
             if let Some(instructions) = &namespace.instructions {
                 described.insert("instructions".into(), json!(instructions));
             }
-            let members: Vec<String> = namespace.tools.iter().map(|tool| to_codemode_identifier(tool)).collect();
-            described.insert("tools".into(), json!(members));
+            let members = if CODEMODE_COMPATIBILITY {
+                json!(namespace.tools.iter().map(|tool| to_codemode_identifier(tool)).collect::<Vec<_>>())
+            } else {
+                json!(namespace.tools)
+            };
+            described.insert("tools".into(), members);
             Ok(Some(Value::Object(described)))
         }
         _ => search(&args, namespaces, &tools).map(Some),
@@ -90,7 +94,8 @@ fn search(args: &[Value], namespaces: &[DeclaredNamespace], tools: &[&DeclaredTo
         .collect();
     let found = search_tools(query, &documents, limit).into_iter().filter_map(|found| {
         let tool = tools.iter().find(|candidate| candidate.name == found.name)?;
-        Some(json!({ "name": tool.js_name, "description": tool.description }))
+        let name = if CODEMODE_COMPATIBILITY { &tool.js_name } else { &tool.name };
+        Some(json!({ "name": name, "description": tool.description }))
     });
     Ok(Value::Array(found.collect()))
 }

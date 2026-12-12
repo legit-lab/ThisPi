@@ -298,7 +298,7 @@ impl OAuthAuth for JsNativeOAuth {
             group => [json!(group), json!("nativeOAuth")].into_iter().chain(args).map(HostValue::from).collect(),
         };
         let method = if self.link.group == 0 { "nativeOAuth" } else { "groupCallback" };
-        match runner.host().blocking_call_method_within(method, call, Duration::from_secs(10)) {
+        match runner.host().and_then(|host| host.blocking_call_method_within(method, call, Duration::from_secs(10))) {
             Ok(value) => model_auth(&value.into_json()),
             Err(_) => ModelAuth::default(),
         }

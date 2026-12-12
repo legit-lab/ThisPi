@@ -18,10 +18,17 @@ use crate::session::NewCompaction;
 use crate::virtual_models::is_virtual_model;
 
 /// What `session_before_compact` handlers decided.
-enum BeforeCompact {
+pub(crate) enum BeforeCompact {
     /// pi writes the summary, with the instructions a handler set in place of the caller's.
     Summarize(Option<String>),
     Supplied(Box<CompactionResult>),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct CompactFailedFlags {
+    pub aborted: bool,
+    pub will_retry: bool,
+    pub from_extension: bool,
 }
 
 /// Upstream `CompactionPreparation` JSON.
@@ -172,6 +179,26 @@ impl AgentSession {
             runner.emit(event).await;
         }
         Ok(result)
+    }
+
+    pub(super) async fn emit_before_compact(
+        &self,
+        preparation: &CompactionPreparation,
+        instructions: Option<&str>,
+        reason: CompactionReason,
+        retry_mode: super::builtins::CompactV2RetryMode,
+        cancel: &CancellationToken,
+    ) -> anyhow::Result<BeforeCompact> {
+        self.before_compact(preparation, instructions, reason, retry_mode.will_retry(), cancel).await
+    }
+
+    pub(super) async fn emit_compact_failed(
+        &self,
+        reason: CompactionReason,
+        error_message: Option<&str>,
+        flags: CompactFailedFlags,
+    ) {
+        self.compact_failed(reason, error_message, flags.aborted, flags.will_retry, flags.from_extension).await;
     }
 
     /// `session_before_compact`: an error when a handler cancelled, else a compaction one supplied
@@ -328,8 +355,10 @@ impl AgentSession {
         tool_results: &[String],
     ) -> bool {
         let Some(current) = self.model() else { return false };
-        let settings = self.compaction_settings(Some(&current));
-        if !settings.enabled {
+        let use_v2 = self.should_use_compact_v2_auto();
+        let settings =
+            if use_v2 { self.compact_v2_prepare_settings(&current) } else { self.compaction_settings(Some(&current)) };
+        if !use_v2 && !settings.enabled {
             return false;
         }
         let message_model = self.model_for_message(assistant);
@@ -352,16 +381,44 @@ impl AgentSession {
             (check_compaction(&session, input), entry_id)
         };
         match check {
-            CompactionCheck::Nothing => false,
-            CompactionCheck::Threshold => self.run_auto_compaction(CompactionReason::Threshold, false).await,
+            CompactionCheck::Nothing => {
+                if use_v2 {
+                    self.maybe_precompute_compact_v2(assistant, entry_id.as_deref());
+                }
+                false
+            }
+            CompactionCheck::Threshold => {
+                if use_v2 {
+                    self.run_auto_compaction_v2(
+                        CompactionReason::Threshold,
+                        super::builtins::CompactV2RetryMode::Normal,
+                    )
+                    .await
+                } else {
+                    self.run_auto_compaction(CompactionReason::Threshold, false).await
+                }
+            }
             CompactionCheck::Overflow { will_retry: false } => {
-                self.run_auto_compaction(CompactionReason::Overflow, false).await
+                if use_v2 {
+                    self.run_auto_compaction_v2(CompactionReason::Overflow, super::builtins::CompactV2RetryMode::Normal)
+                        .await
+                } else {
+                    self.run_auto_compaction(CompactionReason::Overflow, false).await
+                }
             }
             CompactionCheck::Overflow { will_retry: true } => {
                 lock(&self.state).overflow_recovery_attempted = true;
                 let targets = entry_id.into_iter().chain(tool_results.iter().cloned()).collect();
                 self.omit_recovery_attempt(targets);
-                let retry = self.run_auto_compaction(CompactionReason::Overflow, true).await;
+                let retry = if use_v2 {
+                    self.run_auto_compaction_v2(
+                        CompactionReason::Overflow,
+                        super::builtins::CompactV2RetryMode::RetryAfterOverflow,
+                    )
+                    .await
+                } else {
+                    self.run_auto_compaction(CompactionReason::Overflow, true).await
+                };
                 if retry {
                     lock(&self.state).failed_response = Some(assistant.clone());
                 }
@@ -430,6 +487,13 @@ impl AgentSession {
     pub(crate) async fn compact_before_next_response(&self) {
         // A virtual selection is checked when the request is routed, against the routed model.
         let Some(model) = self.model().filter(|model| !is_virtual_model(model)) else { return };
+        if self.should_use_compact_v2_auto() {
+            if self.compact_v2_exceeds_threshold(&model) {
+                self.run_auto_compaction_v2(CompactionReason::Threshold, super::builtins::CompactV2RetryMode::Normal)
+                    .await;
+            }
+            return;
+        }
         let settings = self.compaction_settings(Some(&model));
         let exceeds = exceeds_compaction_threshold(&self.session_manager(), &model, &settings);
         if exceeds {

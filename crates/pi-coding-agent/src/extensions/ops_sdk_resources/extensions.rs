@@ -143,8 +143,8 @@ async fn start(
         loader: reload.id,
         group,
         target: AtomicU64::new(0),
-        to_parent: queue(parent.host().clone()),
-        to_child: queue(child.host().clone()),
+        to_parent: queue(parent.host()?.clone()),
+        to_child: queue(child.host()?.clone()),
         held: Mutex::new(Some(Vec::new())),
     };
     let _ = child.parent.set(link);
@@ -250,7 +250,7 @@ pub(super) async fn finish(parent: &Arc<ExtensionRunner>, id: u64) -> Result<Val
             files.push((file.clone(), source));
             entries.push(LoadEntry { path, resolved_path: file, source_info: None, native: None });
         }
-        child.js().register_source_files(files);
+        child.js()?.register_source_files(files);
         errors = errors_json(&load_new(&child, &entries).await);
     }
     let extensions = child.call_json("sdk", vec![json!("snapshot")]).await?;

@@ -8,6 +8,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
 
+/// Maximum concurrent model calls in a compatibility run.
+pub const MAX_CONCURRENT_MODEL_CALLS: usize = 4;
+
 use crate::store::CodemodeStoreEntryData;
 
 pub use pi_agent::{ToolExposure, ToolNamespace};

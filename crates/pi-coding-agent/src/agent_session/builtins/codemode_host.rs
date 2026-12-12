@@ -186,8 +186,7 @@ impl CodemodeModels for SessionModels {
 
     fn get_model_of_type(&self, kind: ModelType, provider: &str, id: &str) -> Option<Value> {
         let registry = self.runtime.registry();
-        let found = registry.all_models().iter().find(|model| model.provider == provider && model.id == id);
-        found.filter(|model| matches(model, kind, None)).map(to_value)
+        registry.all_models().iter().find(|model| model.id == id && matches(model, kind, Some(provider))).map(to_value)
     }
 
     async fn classify(&self, model: &Value, context: Value, cancel: CancellationToken) -> anyhow::Result<Value> {
@@ -197,7 +196,7 @@ impl CodemodeModels for SessionModels {
         let aborted = cancel.clone();
         let result = match self.request(&model, cancel).await {
             Ok((resolved, request)) => {
-                let options = ClassifierOptions { request, temperature: None };
+                let options = ClassifierOptions { request, ..ClassifierOptions::default() };
                 self.runtime.classify(&resolved, &context, options).await
             }
             Err(message) => classifier_error_result(&model, message, aborted.is_cancelled()),
@@ -211,7 +210,7 @@ impl CodemodeModels for SessionModels {
         let aborted = cancel.clone();
         let result = match self.request(&model, cancel).await {
             Ok((resolved, request)) => {
-                let options = ImagesOptions { request, metadata: None };
+                let options = ImagesOptions { request, ..ImagesOptions::default() };
                 self.runtime.generate_images(&resolved, &context, options).await
             }
             Err(message) => image_error_result(&model, message, aborted.is_cancelled()),

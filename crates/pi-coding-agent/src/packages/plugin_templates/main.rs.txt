@@ -1,0 +1,55 @@
+use std::process::ExitCode;
+
+use pi_ext_sdk::prelude::*;
+use serde::Deserialize;
+
+#[derive(Deserialize)]
+struct Greeting {
+    name: String,
+}
+
+fn extension() -> Extension {
+    Extension::new("__ID__").tool(
+        ToolSpec::new("greet", "Greet someone by name").parameters(json!({
+            "type": "object",
+            "properties": { "name": { "type": "string", "minLength": 1 } },
+            "required": ["name"]
+        })),
+        |args: Greeting, _ctx: ToolCtx| async move {
+            let name = args.name.trim();
+            if name.is_empty() {
+                return Err(pi_ext_sdk::Error::invalid_params("Enter a non-empty name"));
+            }
+            Ok(format!("Hello, {name}!"))
+        },
+    )
+}
+
+fn main() -> ExitCode {
+    extension().run()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pi_ext_sdk::test_util::{TestHost, ctx};
+
+    #[tokio::test]
+    async fn greets_and_rejects_blank_names() {
+        let mut host = TestHost::start(extension());
+        let init = host.initialize().await;
+        assert_eq!(init["tools"][0]["name"], "greet");
+        for (id, name) in [(2, "Ada"), (3, " ")] {
+            host.request(id, "tool.execute", json!({
+                "name": "greet", "toolCallId": "hello", "params": { "name": name }, "ctx": ctx()
+            })).await;
+            let reply = host.expect_response(id).await;
+            if id == 2 {
+                assert_eq!(reply["result"]["content"][0]["text"], "Hello, Ada!");
+            } else {
+                assert_eq!(reply["error"]["code"], -32602);
+            }
+        }
+        host.finish().await.unwrap();
+    }
+}

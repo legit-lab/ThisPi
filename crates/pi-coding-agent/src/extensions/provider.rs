@@ -10,7 +10,6 @@ use pi_ai::auth::{AuthError, AuthInteraction, AuthResult, LoginOptions, ModelAut
 use pi_ai::{
     ApiProvider, AssistantMessageEventStream, Context, MessageBuilder, Model, StopReason, StreamOptions, error_stream,
 };
-use pi_js::HostValue;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
@@ -26,7 +25,11 @@ use crate::virtual_models::{ModelLookup, ModelRoute, ModelRouteRequest, ModelRou
 pub(super) enum StreamTarget {
     Provider(String),
     Api(String),
-    Native { target: u64, id: String },
+    #[cfg(feature = "compatibility")]
+    Native {
+        target: u64,
+        id: String,
+    },
 }
 
 pub(super) struct JsApiProvider {
@@ -47,6 +50,7 @@ impl ApiProvider for JsApiProvider {
         let (method, mut args) = match &self.target {
             StreamTarget::Provider(name) => ("providerStream", vec![json!(name)]),
             StreamTarget::Api(api) => ("apiStream", vec![json!(api)]),
+            #[cfg(feature = "compatibility")]
             StreamTarget::Native { target, id } => ("nativeStream", vec![json!(target), json!(id)]),
         };
         args.extend([json!(model), json!(context), stream_options_to_json(&options, signal), json!(key)]);
@@ -166,15 +170,14 @@ impl OAuthAuth for JsOAuth {
 
     fn to_auth(&self, credential: &OAuthCredential) -> ModelAuth {
         let Ok(runner) = self.runner() else { return ModelAuth::default() };
-        let call: Vec<HostValue> =
-            vec![json!(self.provider).into(), json!("getApiKey").into(), json!([credential]).into()];
+        let call = vec![json!(self.provider), json!("getApiKey"), json!([credential])];
         let (method, call) = match self.group {
             0 => ("oauth", call),
-            group => ("groupCallback", [json!(group).into(), json!("oauth").into()].into_iter().chain(call).collect()),
+            group => ("groupCallback", [json!(group), json!("oauth")].into_iter().chain(call).collect()),
         };
-        let result = runner.host().blocking_call_method_within(method, call, Duration::from_secs(10));
+        let result = runner.blocking_call_json(method, call, Duration::from_secs(10));
         let api_key = match result {
-            Ok(HostValue::Json(Value::String(key))) => Some(key),
+            Ok(Value::String(key)) => Some(key),
             _ => None,
         };
         ModelAuth { api_key, ..ModelAuth::default() }
@@ -203,6 +206,9 @@ impl ModelRouter for JsRouter {
             (target["provider"].as_str().unwrap_or_default(), target["id"].as_str().unwrap_or_default());
         let model = match models.find(provider, id) {
             Some(model) => model,
+            None if runner.is_native() => {
+                anyhow::bail!("Native virtual model route returned an unregistered model {provider}/{id}")
+            }
             None => serde_json::from_value(target.clone())
                 .map_err(|_| anyhow::anyhow!("Virtual model route returned an unknown model {provider}/{id}"))?,
         };
@@ -296,7 +302,9 @@ impl ExtensionRunner {
         lock(&self.providers).retain(|(existing, _)| existing != name);
         self.model_runtime().unregister_native_provider(name);
         self.restore_owned_apis(0, name);
+        #[cfg(feature = "compatibility")]
         let parent = self.parent.get().and_then(|link| Some((link.parent.upgrade()?, link.group)));
+        #[cfg(feature = "compatibility")]
         if let Some((parent, group)) = parent {
             parent.restore_owned_apis(group, name);
         }
@@ -369,6 +377,7 @@ impl ExtensionRunner {
     }
 
     /// A Rust implementation of `api`, ignoring the ones this runner installed.
+    #[cfg(feature = "compatibility")]
     pub(crate) fn stream_api(
         &self,
         model: &Model,

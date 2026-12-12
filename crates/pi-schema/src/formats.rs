@@ -25,6 +25,8 @@ static HOSTNAME: LazyLock<Regex> = LazyLock::new(|| {
 static DURATION: LazyLock<Regex> =
     LazyLock::new(|| pattern(r"^P(?:\d+W|(?:\d+Y)?(?:\d+M)?(?:\d+D)?(?:T(?:\d+H)?(?:\d+M)?(?:\d+(?:\.\d+)?S)?)?)$"));
 static JSON_POINTER: LazyLock<Regex> = LazyLock::new(|| pattern(r"^(?:/(?:[^~/]|~0|~1)*)*$"));
+static JSON_POINTER_URI_FRAGMENT: LazyLock<Regex> =
+    LazyLock::new(|| pattern(r"(?i)^#(?:/(?:[a-z0-9_\-.!$&'()*+,;:=@]|%[0-9a-f]{2}|~0|~1)*)*$"));
 
 const DAYS: [u32; 13] = [0, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
 
@@ -77,6 +79,7 @@ pub(super) fn test_format(format: &str, value: &str) -> bool {
         "hostname" | "idn-hostname" => value.len() <= 253 && HOSTNAME.is_match(value),
         "regex" => Regex::new(value).is_ok(),
         "json-pointer" => JSON_POINTER.is_match(value),
+        "json-pointer-uri-fragment" => JSON_POINTER_URI_FRAGMENT.is_match(value),
         _ => true,
     }
 }

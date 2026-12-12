@@ -11,7 +11,7 @@ use pi_ai::http::{HttpSettings, configure_http};
 use pi_ai::identity::opencode_session_header;
 use pi_ai::{
     ClientIdentity, Model, StopReason, StreamOptions, ThinkingBudgets, ThinkingLevel, UPSTREAM_PI_VERSION,
-    UserAgentMode, detailed_user_agent, error_stream, event_channel, pi_attribution, pi_rust_attribution,
+    UserAgentMode, detailed_user_agent, error_stream, event_channel, pi_attribution,
 };
 
 use super::model_runtime::ModelRuntime;
@@ -94,7 +94,7 @@ mod kimi_tests;
 
 /// How pi's requests identify it to providers (upstream `getClientIdentity`), chosen by the
 /// `providerIdentity` setting: a detailed `User-Agent` of pi at the upstream parity version or of
-/// pi-rust at its own version. Requests are attributed to that app only while install telemetry is on.
+/// ThisPi at its own version. Requests are attributed only when install telemetry is enabled.
 pub fn client_identity(settings: &SettingsManager) -> ClientIdentity {
     let attributed = install_telemetry_enabled(settings);
     match settings.provider_identity() {
@@ -104,10 +104,22 @@ pub fn client_identity(settings: &SettingsManager) -> ClientIdentity {
             attribution: Some(attributed.then(pi_attribution)),
         },
         ProviderIdentity::PiRust => ClientIdentity {
-            user_agent: Some(UserAgentMode::Custom(detailed_user_agent("pi-rust", VERSION))),
+            user_agent: Some(UserAgentMode::Custom(detailed_user_agent("ThisPi", VERSION))),
             version: Some(VERSION.to_string()),
-            attribution: Some(attributed.then(pi_rust_attribution)),
+            attribution: Some(if attributed {
+                crate::update::release::release_repository().map(|repo| thispi_attribution(&repo))
+            } else {
+                None
+            }),
         },
+    }
+}
+
+fn thispi_attribution(repo: &str) -> pi_ai::ClientAttribution {
+    pi_ai::ClientAttribution {
+        name: "ThisPi".into(),
+        url: format!("https://github.com/{repo}"),
+        categories: Some(vec!["cli-agent".into()]),
     }
 }
 
@@ -315,25 +327,27 @@ mod request_settings_tests {
     }
 
     #[test]
-    fn identifies_pi_rust_when_chosen_and_attributes_it_only_while_telemetry_is_enabled() {
+    fn identifies_thispi_when_chosen_and_attributes_its_configured_repository() {
         if std::env::var("PI_TELEMETRY").is_ok() {
             return;
         }
         let openrouter = model("openrouter", "https://openrouter.ai/api/v1");
         let settings = |telemetry| json!({"providerIdentity": "pi-rust", "enableInstallTelemetry": telemetry});
         let identity = captured_with(&openrouter, settings(true), &[]).identity;
-        let user_agent = detailed_user_agent("pi-rust", VERSION);
+        let user_agent = detailed_user_agent("ThisPi", VERSION);
+        let repository = crate::update::release::release_repository();
         let expected = ClientIdentity {
             user_agent: Some(UserAgentMode::Custom(user_agent.clone())),
             version: Some(VERSION.into()),
-            attribution: Some(Some(pi_rust_attribution())),
+            attribution: Some(repository.as_deref().map(thispi_attribution)),
         };
         assert_eq!(identity.as_ref(), Some(&expected));
         assert_eq!(pi_ai::format_user_agent(identity.as_ref()), user_agent);
-        assert!(user_agent.starts_with(&format!("pi-rust/{VERSION} (")), "{user_agent}");
-        let headers = attribution_headers(&openrouter, identity.as_ref());
-        assert!(headers.contains(&("HTTP-Referer", "https://pi-rust.com".into())), "{headers:?}");
-        assert!(headers.contains(&("X-OpenRouter-Title", "pi-rust".into())), "{headers:?}");
+        assert!(user_agent.starts_with(&format!("ThisPi/{VERSION} (")), "{user_agent}");
+        let fixture_identity = ClientIdentity::attributed(thispi_attribution("fixtures/ThisPi"));
+        let headers = attribution_headers(&openrouter, Some(&fixture_identity));
+        assert!(headers.contains(&("HTTP-Referer", "https://github.com/fixtures/ThisPi".into())), "{headers:?}");
+        assert!(headers.contains(&("X-OpenRouter-Title", "ThisPi".into())), "{headers:?}");
         let off = captured_with(&openrouter, settings(false), &[]).identity;
         assert_eq!(off, Some(ClientIdentity { attribution: Some(None), ..expected }));
         assert!(attribution_headers(&openrouter, off.as_ref()).is_empty());

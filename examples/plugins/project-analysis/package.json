@@ -1,0 +1,18 @@
+{
+  "name": "project-analysis",
+  "version": "0.1.0",
+  "description": "Identify project build systems from manifest files",
+  "author": "ThisPi contributors",
+  "license": "MIT",
+  "pi": {
+    "native": [{"command": "bin/project-analysis"}],
+    "plugin": {
+      "schemaVersion": 1,
+      "protocolVersion": 1,
+      "sdkVersion": "0.5.28",
+      "minPiVersion": "0.12.45",
+      "capabilities": ["tools"],
+      "permissions": ["workspaceRead"]
+    }
+  }
+}

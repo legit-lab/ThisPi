@@ -346,7 +346,7 @@ fn assert_requested_backend(
     let env = std::env::var(RUNTIME_ENV).ok().and_then(|value| ExtensionRuntime::parse(&value));
     if runtime.or(env) == Some(ExtensionRuntime::Node) {
         let messages: Vec<&str> = diagnostics.iter().map(|diagnostic| diagnostic.message.as_str()).collect();
-        assert!(matches!(runner.backend(), JsBackend::Node { .. }), "Node backend not started: {messages:?}");
+        assert!(matches!(runner.backend(), Some(JsBackend::Node { .. })), "Node backend not started: {messages:?}");
     }
 }
 

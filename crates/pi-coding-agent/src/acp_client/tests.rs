@@ -147,9 +147,14 @@ async fn fetch_reads_agents_and_adds_builtins() {
 async fn install_npx_and_uvx_and_kiro() {
     let dir = tempfile::tempdir().unwrap();
     let amp = with_builtins(Vec::new()).into_iter().find(|agent| agent.id == "amp-acp").unwrap();
-    let installed = install_with(&client(), &amp, dir.path(), None, None).await.unwrap();
-    assert_eq!((installed.command.as_str(), installed.args.clone()), ("npx", vec!["-y".to_string(), "amp-acp".into()]));
-    assert_eq!(installed.source, "builtin");
+    let installed = install_with(&client(), &amp, dir.path(), None, None).await;
+    if cfg!(feature = "compatibility") {
+        let installed = installed.unwrap();
+        assert_eq!((installed.command.as_str(), installed.args), ("npx", vec!["-y".to_string(), "amp-acp".into()]));
+        assert_eq!(installed.source, "builtin");
+    } else {
+        assert!(installed.unwrap_err().contains("requires the Compatibility build"));
+    }
 
     let uvx = RegistryAgent {
         id: "py".into(),

@@ -389,6 +389,10 @@
     {
       "item": "--extension-runtime",
       "reason": "pi-rust extension: selects the extension engine (QuickJS by default, or Node 22+). Upstream pi always runs extensions on Node."
+    },
+    {
+      "item": "--fast",
+      "reason": "Documented pi-rust extension that enables fast mode for models that support it."
     }
   ],
   "settings": [

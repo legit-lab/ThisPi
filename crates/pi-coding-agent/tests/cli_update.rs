@@ -122,7 +122,7 @@ async fn release_server(tag: &'static str, target: &str, binary: &[u8]) -> Serve
     Server::start(move |request| {
         let base = format!("http://{}", request.header("host").unwrap_or_default());
         match request.path() {
-            "/repos/yannelli/pi-rust/releases/latest" => Reply::json(&json!({
+            "/repos/fixtures/ThisPi/releases/latest" => Reply::json(&json!({
             "tag_name": tag, "prerelease": false, "body": "## Changes", "assets": [
                 {"name": name, "browser_download_url": format!("{base}/download/{name}"), "size": archive.len()},
                 {"name": "SHA256SUMS", "browser_download_url": format!("{base}/download/SHA256SUMS"), "size": 1},
@@ -150,7 +150,7 @@ async fn update_self_replaces_a_release_install_with_the_latest_github_release()
     setup(root.path(), "http://127.0.0.1:9/v1");
     let server = release_server("v99.0.0", target, b"new pi binary").await;
     let executable = install_copy(&root.path().join("install"), target);
-    let api = [("PI_GITHUB_API_URL", server.url.clone())];
+    let api = [("PI_GITHUB_API_URL", server.url.clone()), ("THISPI_RELEASE_REPO", "fixtures/ThisPi".into())];
 
     let output = run(executable.clone(), root.path(), &["update", "--self"], &api).await;
     assert!(output.status.success(), "stderr: {}", text(&output.stderr));
@@ -166,7 +166,7 @@ async fn update_self_leaves_current_installs_alone_and_points_cargo_installs_at_
     setup(root.path(), "http://127.0.0.1:9/v1");
     let tag: &'static str = Box::leak(format!("v{VERSION}").into_boxed_str());
     let server = release_server(tag, target, b"same version").await;
-    let api = [("PI_GITHUB_API_URL", server.url.clone())];
+    let api = [("PI_GITHUB_API_URL", server.url.clone()), ("THISPI_RELEASE_REPO", "fixtures/ThisPi".into())];
 
     let executable = install_copy(&root.path().join("install"), target);
     let output = run(executable.clone(), root.path(), &["update", "--self"], &api).await;

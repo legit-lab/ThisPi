@@ -15,7 +15,8 @@ fn scope_for(local: bool) -> SourceScope {
 
 impl PackageManager {
     pub fn marketplace(&self) -> super::marketplace::Marketplace {
-        super::marketplace::Marketplace::new(self.agent_dir.clone(), self.http(), self.is_offline())
+        let http = self.http_client.clone().unwrap_or_else(pi_ai::http::no_redirect_client);
+        super::marketplace::Marketplace::new(self.agent_dir.clone(), http, self.is_offline())
     }
 
     /// Install a source into user storage, or project storage with `local`. Local paths are
@@ -36,6 +37,14 @@ impl PackageManager {
                     let resolved = self.resolve_input_path(&local.path);
                     if !resolved.exists() {
                         bail!("Path does not exist: {}", resolved.display());
+                    }
+                    let manifest = if resolved.is_dir() { resolved.join("package.json") } else { resolved };
+                    if manifest.file_name().is_some_and(|name| name == "package.json")
+                        && super::manifest::read_package_json(&manifest)
+                            .is_some_and(|package| package.pointer("/pi/plugin").is_some())
+                    {
+                        let app = crate::resources::brand::APP_NAME;
+                        bail!("Managed Rust packages require '{app} plugin install <path> --trust'.");
                     }
                     Ok(())
                 }

@@ -589,22 +589,30 @@ impl AgentSession {
                 full_output_error: result["fullOutputError"].as_str().map(str::to_string),
             });
         }
-        let key = value["operations"].as_u64()?;
-        let cancel = tokio_util::sync::CancellationToken::new();
-        let slot = {
-            let mut state = lock(&self.state);
-            state.next_bash += 1;
-            let slot = state.next_bash;
-            state.bash.push((slot, cancel.clone()));
-            slot
-        };
-        let forward = |delta: &str| {
-            on_chunk(delta);
-            self.emit(&super::AgentSessionEvent::BashExecutionUpdate { id: None, delta: delta.to_string() });
-        };
-        let result = crate::extensions::shell::run_user_bash(&runner, key, command, &cwd, cancel, &forward).await;
-        lock(&self.state).bash.retain(|(running, _)| *running != slot);
-        Some(result)
+        #[cfg(not(feature = "compatibility"))]
+        {
+            let _on_chunk = on_chunk;
+            None
+        }
+        #[cfg(feature = "compatibility")]
+        {
+            let key = value["operations"].as_u64()?;
+            let cancel = tokio_util::sync::CancellationToken::new();
+            let slot = {
+                let mut state = lock(&self.state);
+                state.next_bash += 1;
+                let slot = state.next_bash;
+                state.bash.push((slot, cancel.clone()));
+                slot
+            };
+            let forward = |delta: &str| {
+                on_chunk(delta);
+                self.emit(&super::AgentSessionEvent::BashExecutionUpdate { id: None, delta: delta.to_string() });
+            };
+            let result = crate::extensions::shell::run_user_bash(&runner, key, command, &cwd, cancel, &forward).await;
+            lock(&self.state).bash.retain(|(running, _)| *running != slot);
+            Some(result)
+        }
     }
 
     /// Unload extensions after `session_shutdown` (reload, replacement, or quit).

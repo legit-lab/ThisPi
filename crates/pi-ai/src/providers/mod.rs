@@ -14,6 +14,7 @@ mod emitter;
 pub mod faux;
 pub mod github_copilot;
 pub mod google;
+pub mod google_interactions;
 pub mod google_vertex;
 #[cfg(test)]
 pub(crate) mod http_mock;
@@ -26,7 +27,7 @@ pub(crate) mod mock_server;
 pub mod openai_codex;
 pub mod openai_completions;
 pub mod openai_responses;
-mod openrouter_cost;
+pub(crate) mod openrouter_cost;
 pub mod pi_messages;
 #[cfg(test)]
 mod plumbing_tests;

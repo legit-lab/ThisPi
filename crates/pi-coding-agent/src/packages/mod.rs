@@ -30,6 +30,12 @@ mod marketplace_update_tests;
 pub mod moved_features;
 mod npm;
 mod paths;
+mod plugin_bundle;
+mod plugin_cli;
+#[cfg(test)]
+mod plugin_cli_tests;
+mod plugin_local;
+mod plugin_manifest;
 mod resolve;
 pub mod runner;
 mod settings_ops;

@@ -1,0 +1,18 @@
+{
+  "name": "background-task",
+  "version": "0.1.0",
+  "description": "Send one delayed notification and cancel pending work on shutdown",
+  "author": "ThisPi contributors",
+  "license": "MIT",
+  "pi": {
+    "native": [{"command": "bin/background-task"}],
+    "plugin": {
+      "schemaVersion": 1,
+      "protocolVersion": 1,
+      "sdkVersion": "0.5.28",
+      "minPiVersion": "0.12.45",
+      "capabilities": ["events", "backgroundTasks"],
+      "permissions": []
+    }
+  }
+}

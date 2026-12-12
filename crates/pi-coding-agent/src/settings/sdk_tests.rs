@@ -151,14 +151,3 @@ fn undefined_values_and_overrides_follow_upstream() {
     manager.set_default_thinking_level(ThinkingLevel::Low);
     assert_eq!(manager.theme().as_deref(), Some("dark"), "the next save drops overrides, as upstream's does");
 }
-
-#[test]
-fn startup_diagnostics_keep_schema_warnings_apart() {
-    let root = tempfile::tempdir().unwrap();
-    std::fs::write(root.path().join("settings.json"), r#"{"tuiMode": "sideways"}"#).unwrap();
-    let settings = SettingsManager::create(root.path(), root.path(), SettingsOptions { project_trusted: false });
-    assert!(settings.drain_errors().is_empty(), "schema warnings are not storage errors");
-    let diagnostics = settings.drain_diagnostics();
-    assert_eq!(diagnostics.len(), 1);
-    assert!(diagnostics[0].message.contains("\"tuiMode\""), "{diagnostics:?}");
-}

@@ -36,6 +36,12 @@ pub struct Distribution {
     pub uvx: Option<PackageTarget>,
 }
 
+impl Distribution {
+    pub(crate) fn npx_for_build(&self) -> Option<&PackageTarget> {
+        self.npx.as_ref().filter(|_| cfg!(feature = "compatibility"))
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BinaryTarget {

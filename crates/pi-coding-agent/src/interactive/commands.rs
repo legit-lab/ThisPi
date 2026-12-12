@@ -46,6 +46,62 @@ impl InteractiveMode {
         } else if text == "/extensions" {
             clear();
             self.handle_extensions_command();
+        } else if text == "/todos" && self.session().builtin_extension_enabled("todo") {
+            clear();
+            self.show_status(&self.session().todo_list_text());
+        } else if let Some(cmd) = crate::agent_session::parse_swarm_slash(text)
+            && self.session().builtin_extension_enabled("swarm")
+        {
+            match cmd {
+                crate::agent_session::SwarmSlashCommand::Run(_) => return false,
+                crate::agent_session::SwarmSlashCommand::Status => {
+                    clear();
+                    self.inspect_swarm_overview();
+                    self.show_status(&self.session().swarm_status_text());
+                }
+                crate::agent_session::SwarmSlashCommand::Board(since) => {
+                    clear();
+                    self.inspect_swarm_board();
+                    self.show_status(&self.session().swarm_board_text(since));
+                }
+                crate::agent_session::SwarmSlashCommand::Overview => {
+                    clear();
+                    self.inspect_swarm_summary();
+                    self.show_status(&self.session().swarm_overview_text());
+                }
+                crate::agent_session::SwarmSlashCommand::Feedback(feedback) => {
+                    clear();
+                    self.show_status(&self.session().swarm_feedback_text(&feedback));
+                }
+                crate::agent_session::SwarmSlashCommand::Inspect(name) => {
+                    clear();
+                    if self.session().swarm_member(&name).is_some() && self.tui().is_viewport() {
+                        self.inspect_swarm_member(&name);
+                    }
+                    self.show_status(&self.session().swarm_inspect_text(&name));
+                }
+                crate::agent_session::SwarmSlashCommand::Kill(name) => {
+                    clear();
+                    self.show_status(&self.session().swarm_kill_text(&name));
+                }
+                crate::agent_session::SwarmSlashCommand::StopAll => {
+                    clear();
+                    self.show_status(&self.session().swarm_stop_all_text());
+                }
+            }
+        } else if text == "/sidebar" {
+            clear();
+            if self.tui().is_viewport() {
+                let message = if self.toggle_sidebar() { "Sidebar shown" } else { "Sidebar hidden" };
+                self.show_status(message);
+            } else {
+                self.defer(|mode| {
+                    if mode.switch_tui_mode(crate::settings::schema::TuiMode::Fullscreen, true, true) {
+                        mode.settings().set_tui_mode(crate::settings::schema::TuiMode::Fullscreen);
+                        mode.show_status("Fullscreen sidebar enabled when the terminal is wide enough");
+                    }
+                });
+            }
         } else if text == "/scoped-models" {
             clear();
             self.show_models_selector();
@@ -130,6 +186,26 @@ impl InteractiveMode {
                 self.show_warning("Usage: /clear");
             } else {
                 self.handle_clear_command();
+            }
+        } else if let Some(cmd) = crate::agent_session::parse_compact_v2_slash(text)
+            && self.session().builtin_extension_enabled("compactv2")
+            && !self.has_extension_command("compactv2")
+        {
+            clear();
+            match cmd {
+                crate::agent_session::CompactV2SlashCommand::Run(instructions) => {
+                    self.handle_compact_v2_command(instructions);
+                }
+                other => {
+                    if let Some(output) = self.session().apply_compact_v2_command(&other) {
+                        if let crate::agent_session::CompactV2SlashCommand::SetAuto(enabled) = other {
+                            self.footer
+                                .borrow_mut()
+                                .set_auto_compact_enabled(enabled || self.session().auto_compaction_enabled());
+                        }
+                        self.show_status(&output);
+                    }
+                }
             }
         } else if let Some(instructions) = argument(text, "compact") {
             clear();
@@ -360,6 +436,17 @@ impl InteractiveMode {
         });
     }
 
+    fn handle_compact_v2_command(&self, instructions: Option<String>) {
+        self.clear_status_indicator(None);
+        let session = self.session();
+        tokio::spawn(async move {
+            if let Err(err) = session.compact_v2(instructions.as_deref()).await {
+                // `compact_v2` already emits `CompactionEnd` with the error message for the UI.
+                eprintln!("CompactV2 error: {err}");
+            }
+        });
+    }
+
     /// Put `component` in place of the editor until the editor is restored.
     pub(super) fn show_in_editor_slot(&self, component: ComponentRef, focus: ComponentRef) {
         self.selector.show(Box::new(move |_done| SelectorSpec::new(component).with_focus(focus)));
@@ -423,26 +510,7 @@ impl InteractiveMode {
             if let Some(error) = mode.session().model_runtime().load_error() {
                 mode.show_error(&format!("models.json error: {error}"));
             }
-            let cwd = mode.runtime.cwd();
-            let trusted = mode.settings().is_project_trusted();
-            let home = crate::config::home_dir();
-            let saved = {
-                let auto_cwd = &mut mode.options.borrow_mut().auto_trust_on_reload_cwd;
-                crate::startup::save_implicit_project_trust_after_reload(
-                    auto_cwd,
-                    &cwd,
-                    trusted,
-                    &mode.agent_dir,
-                    &home,
-                )
-            };
-            match saved {
-                Ok(saved) => mode.show_status(crate::startup::reload_status(saved)),
-                Err(warning) => {
-                    mode.show_warning(&warning);
-                    mode.show_status(crate::startup::reload_status(false));
-                }
-            }
+            mode.show_status(crate::startup::reload_status(false));
             mode.selector.restore_editor();
         });
     }

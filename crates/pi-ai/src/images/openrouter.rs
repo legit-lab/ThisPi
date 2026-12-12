@@ -1,8 +1,7 @@
-//! Image generation over OpenRouter's chat completions endpoint (upstream `openrouter-images.ts`):
-//! one non-streaming `POST {baseUrl}/chat/completions` with `modalities`.
+//! OpenRouter's dedicated and chat-completions image endpoints.
 
 use futures::future::BoxFuture;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use super::{AssistantImages, ImagesApi, ImagesContext, ImagesOptions, ImagesStopReason};
 use crate::classify::shared::{endpoint, error_message, failure};
@@ -11,11 +10,19 @@ use crate::request::{
     truncate_error_text,
 };
 use crate::retry::ProviderRequestError;
-use crate::types::{ContentBlock, Cost, Model, Usage};
+use crate::types::{ContentBlock, Model, Usage};
 
-/// Image generation through OpenRouter's chat completions endpoint.
+/// Image generation through OpenRouter's dedicated image endpoint.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct OpenRouterImages;
+
+pub(super) struct OpenRouterChatImages;
+
+#[derive(Clone, Copy)]
+enum Endpoint {
+    Images,
+    Chat,
+}
 
 impl ImagesApi for OpenRouterImages {
     fn generate_images(
@@ -24,19 +31,37 @@ impl ImagesApi for OpenRouterImages {
         context: &ImagesContext,
         options: ImagesOptions,
     ) -> BoxFuture<'static, AssistantImages> {
-        let (model, context) = (model.clone(), context.clone());
-        Box::pin(async move {
-            let mut output = AssistantImages::new(&model);
-            if let Err(error) = run(&model, &context, &options, &mut output).await {
-                output.stop_reason = match options.request.cancel.is_cancelled() {
-                    true => ImagesStopReason::Aborted,
-                    false => ImagesStopReason::Error,
-                };
-                output.error_message = Some(images_error_message(&error));
-            }
-            output
-        })
+        generate(model, context, options, Endpoint::Images)
     }
+}
+
+impl ImagesApi for OpenRouterChatImages {
+    fn generate_images(
+        &self,
+        model: &Model,
+        context: &ImagesContext,
+        options: ImagesOptions,
+    ) -> BoxFuture<'static, AssistantImages> {
+        generate(model, context, options, Endpoint::Chat)
+    }
+}
+
+fn generate(
+    model: &Model,
+    context: &ImagesContext,
+    options: ImagesOptions,
+    endpoint: Endpoint,
+) -> BoxFuture<'static, AssistantImages> {
+    let (model, context) = (model.clone(), context.clone());
+    Box::pin(async move {
+        let mut output = AssistantImages::new(&model);
+        if let Err(error) = run(&model, &context, &options, &mut output, endpoint).await {
+            output.stop_reason =
+                if options.request.cancel.is_cancelled() { ImagesStopReason::Aborted } else { ImagesStopReason::Error };
+            output.error_message = Some(images_error_message(&error));
+        }
+        output
+    })
 }
 
 async fn run(
@@ -44,7 +69,12 @@ async fn run(
     context: &ImagesContext,
     options: &ImagesOptions,
     output: &mut AssistantImages,
+    kind: Endpoint,
 ) -> Result<(), ProviderRequestError> {
+    let (path, body) = match kind {
+        Endpoint::Images => ("images", build_image_params(model, context, options)?),
+        Endpoint::Chat => ("chat/completions", build_chat_params(model, context, options)),
+    };
     let options = &options.request;
     let Some(api_key) = options.api_key.as_deref().filter(|key| !key.is_empty()) else {
         return Err(failure(format!("No API key for provider: {}", model.provider)));
@@ -54,45 +84,137 @@ async fn run(
     defaults.push(("content-type", "application/json".into()));
     defaults.push(("accept", "application/json".into()));
     let headers = build_headers(defaults, &model.headers, &options.headers, &options.suppressed_headers);
-    let body = apply_payload_hook(build_params(model, context), options.on_payload.as_ref(), model).await;
-    let request = HttpRequest { url: endpoint(&model.base_url, "chat/completions"), headers, body };
+    let body = apply_payload_hook(body, options.on_payload.as_ref(), model).await;
+    let request = HttpRequest { url: endpoint(&model.base_url, path), headers, body };
     let send = SendOptions { label: Some("OpenRouter"), ..SendOptions::from_request(options, 0) };
     let (response, body) = post_json(&request, &send).await?;
     if let Some(on_response) = &options.on_response {
         on_response(&response, model);
     }
-    parse_response(&body, model, output);
-    Ok(())
+    if !body.is_object() {
+        return Err(failure("Provider returned an unexpected response"));
+    }
+    if let Some(usage) = body["usage"].as_object() {
+        output.usage = Some(parse_usage(usage, model, kind));
+    }
+    match kind {
+        Endpoint::Images => parse_images_response(&body, output),
+        Endpoint::Chat => parse_chat_response(&body, output),
+    }
 }
 
-fn build_params(model: &Model, context: &ImagesContext) -> Value {
+fn build_image_params(
+    model: &Model,
+    context: &ImagesContext,
+    options: &ImagesOptions,
+) -> Result<Value, ProviderRequestError> {
+    let prompt = context.input.iter().filter_map(ContentBlock::as_text).collect::<Vec<_>>().join("\n\n");
+    let prompt = prompt.trim();
+    if prompt.is_empty() {
+        return Err(failure("Image generation request requires a text prompt"));
+    }
+    let mut body = json!({"model": model.id, "prompt": prompt, "response_format": "b64_json"});
+    add_image_options(&mut body, "resolution", options);
+    let input: Vec<Value> = context.input.iter().filter_map(image_reference).collect();
+    if !input.is_empty() {
+        body["input_references"] = json!(input);
+    }
+    Ok(body)
+}
+
+fn add_image_options(body: &mut Value, resolution_key: &str, options: &ImagesOptions) {
+    for (key, value) in [("aspect_ratio", &options.aspect_ratio), (resolution_key, &options.size)] {
+        if let Some(value) = value.as_deref().filter(|value| !value.is_empty()) {
+            body[key] = json!(value);
+        }
+    }
+}
+
+fn image_reference(block: &ContentBlock) -> Option<Value> {
+    match block {
+        ContentBlock::Image { data, mime_type } => {
+            Some(json!({ "type": "image_url", "image_url": { "url": format!("data:{mime_type};base64,{data}") } }))
+        }
+        _ => None,
+    }
+}
+
+fn build_chat_params(model: &Model, context: &ImagesContext, options: &ImagesOptions) -> Value {
     let content: Vec<Value> = context
         .input
         .iter()
         .filter_map(|block| match block {
             ContentBlock::Text { text, .. } => Some(json!({ "type": "text", "text": text })),
-            ContentBlock::Image { data, mime_type } => {
-                Some(json!({ "type": "image_url", "image_url": { "url": format!("data:{mime_type};base64,{data}") } }))
-            }
-            _ => None,
+            other => image_reference(other),
         })
         .collect();
     let with_text = model.output.as_ref().is_some_and(|output| output.iter().any(|modality| modality == "text"));
     let modalities = if with_text { json!(["image", "text"]) } else { json!(["image"]) };
-    json!({
+    let mut body = json!({
         "model": model.id,
         "messages": [{ "role": "user", "content": content }],
         "stream": false,
         "modalities": modalities,
-    })
+    });
+    let mut config = json!({});
+    add_image_options(&mut config, "image_size", options);
+    if config != json!({}) {
+        body["image_config"] = config;
+    }
+    body
 }
 
-fn parse_response(body: &Value, model: &Model, output: &mut AssistantImages) {
-    output.response_id = body.get("id").and_then(Value::as_str).map(String::from);
-    if let Some(usage) = body.get("usage").filter(|usage| truthy(Some(usage))) {
-        output.usage = Some(parse_usage(usage, model));
+fn response_failure(value: &Value) -> Option<ProviderRequestError> {
+    if let Some(message) = value["message"].as_str().map(str::trim).filter(|message| !message.is_empty()) {
+        return Some(failure(message));
     }
-    let Some(message) = body.pointer("/choices/0/message") else { return };
+    let code = &value["code"];
+    if let Some(code) = code.as_str().map(str::trim).filter(|code| !code.is_empty()) {
+        return Some(failure(format!("Provider error ({code})")));
+    }
+    code.as_number().map(|code| failure(format!("Provider error ({code})")))
+}
+
+fn parse_images_response(body: &Value, output: &mut AssistantImages) -> Result<(), ProviderRequestError> {
+    if let Some(error) = response_failure(&body["error"]) {
+        return Err(error);
+    }
+    let images = body["data"]
+        .as_array()
+        .filter(|images| !images.is_empty())
+        .ok_or_else(|| failure("Provider returned no images"))?;
+    let mut blocks = Vec::new();
+    for image in images {
+        let Some(data) = image["b64_json"].as_str().filter(|data| !data.is_empty()) else { continue };
+        let content = parse_data_url(data)
+            .or_else(|| Some((image["media_type"].as_str().map(str::trim).filter(|mime| !mime.is_empty())?, data)))
+            .ok_or_else(|| failure("Provider returned an image without a media type"))?;
+        blocks.push(ContentBlock::Image { mime_type: content.0.into(), data: content.1.into() });
+    }
+    if blocks.is_empty() {
+        return Err(failure("Provider returned no inline image data"));
+    }
+    output.output = blocks;
+    Ok(())
+}
+
+fn parse_chat_response(body: &Value, output: &mut AssistantImages) -> Result<(), ProviderRequestError> {
+    output.response_id = body["id"].as_str().filter(|id| !id.is_empty()).map(String::from);
+    let choice = body.pointer("/choices/0").filter(|choice| choice.is_object());
+    if let Some(error) =
+        choice.and_then(|choice| response_failure(&choice["error"])).or_else(|| response_failure(&body["error"]))
+    {
+        return Err(error);
+    }
+    let choice = choice.ok_or_else(|| failure("Provider returned no choices"))?;
+    if let Some(reason) = choice["finish_reason"].as_str().filter(|reason| !matches!(*reason, "" | "stop" | "end")) {
+        let detail = choice["native_finish_reason"]
+            .as_str()
+            .filter(|native| !native.is_empty() && *native != reason)
+            .map_or_else(String::new, |native| format!(" (native_finish_reason: {native})"));
+        return Err(failure(format!("Provider finish_reason: {reason}{detail}")));
+    }
+    let message = &choice["message"];
     if let Some(text) = message.get("content").and_then(Value::as_str).filter(|text| !text.is_empty()) {
         output.output.push(ContentBlock::text(text));
     }
@@ -103,6 +225,7 @@ fn parse_response(body: &Value, model: &Model, output: &mut AssistantImages) {
             output.output.push(ContentBlock::Image { data: data.into(), mime_type: mime_type.into() });
         }
     }
+    Ok(())
 }
 
 /// `^data:([^;]+);base64,(.+)$`, where `.` stops at line terminators.
@@ -124,34 +247,41 @@ fn truthy(value: Option<&Value>) -> bool {
     }
 }
 
-fn parse_usage(raw: &Value, model: &Model) -> Usage {
-    let count = |value: Option<&Value>| value.and_then(Value::as_f64).unwrap_or(0.0);
+fn parse_usage(raw: &Map<String, Value>, model: &Model, kind: Endpoint) -> Usage {
+    let tokens = |value: Option<&Value>| value.and_then(Value::as_f64).filter(|n| *n >= 0.0).map(|n| n as u64);
+    let count = |value| tokens(value).unwrap_or_default();
     let details = raw.get("prompt_tokens_details");
     let prompt_tokens = count(raw.get("prompt_tokens"));
     let reported_cached = count(details.and_then(|details| details.get("cached_tokens")));
     let cache_write = count(details.and_then(|details| details.get("cache_write_tokens")));
-    let cache_read = if cache_write > 0.0 { (reported_cached - cache_write).max(0.0) } else { reported_cached };
-    let input = (prompt_tokens - cache_read - cache_write).max(0.0);
+    let cache_read = reported_cached.saturating_sub(cache_write);
+    let input = prompt_tokens.saturating_sub(cache_read).saturating_sub(cache_write);
     let output = count(raw.get("completion_tokens"));
-    let price = &model.cost;
-    let mut cost = Cost {
-        input: (price.input / 1_000_000.0) * input,
-        output: (price.output / 1_000_000.0) * output,
-        cache_read: (price.cache_read / 1_000_000.0) * cache_read,
-        cache_write: (price.cache_write / 1_000_000.0) * cache_write,
-        total: 0.0,
-        total_from_provider: Some(false),
-    };
-    cost.total = cost.input + cost.output + cost.cache_read + cost.cache_write;
-    Usage {
-        input: input as u64,
-        output: output as u64,
-        cache_read: cache_read as u64,
-        cache_write: cache_write as u64,
-        total_tokens: (input + output + cache_read + cache_write) as u64,
-        cost,
+    let details = raw.get("completion_tokens_details");
+    let mut usage = Usage {
+        input,
+        output,
+        cache_read,
+        cache_write,
+        reasoning: Some(count(details.and_then(|details| details.get("reasoning_tokens")))),
+        image_output: tokens(details.and_then(|details| details.get("image_tokens"))),
+        total_tokens: input
+            .saturating_add(output)
+            .saturating_add(cache_read)
+            .saturating_add(cache_write)
+            .max(count(raw.get("total_tokens"))),
         ..Usage::default()
+    };
+    usage.apply_cost(&model.cost);
+    if raw.get("is_byok").is_some_and(Value::is_boolean) {
+        crate::providers::openrouter_cost::apply_openrouter_reported_cost(&mut usage, &Value::Object(raw.clone()));
+    } else if matches!(kind, Endpoint::Images)
+        && let Some(cost) = raw.get("cost").and_then(Value::as_f64).filter(|cost| *cost >= 0.0)
+    {
+        usage.cost.total = cost;
+        usage.cost.total_from_provider = Some(true);
     }
+    usage
 }
 
 fn images_error_message(error: &ProviderRequestError) -> String {

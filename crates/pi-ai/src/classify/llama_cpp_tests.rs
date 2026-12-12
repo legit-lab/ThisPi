@@ -103,7 +103,7 @@ fn model(server: &MockServer) -> Model {
 fn options() -> ClassifierOptions {
     ClassifierOptions {
         request: RequestOptions { max_retries: Some(0), ..RequestOptions::default() },
-        temperature: None,
+        ..ClassifierOptions::default()
     }
 }
 

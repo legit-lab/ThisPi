@@ -1,13 +1,15 @@
-//! Built-in extensions ported natively (upstream `src/extensions/*`): `builtin:codemode`,
-//! `builtin:tool-search`, and `builtin:mcp`. Each loads unless `-builtin:<name>` in the
-//! `extensions` setting, `--no-extensions`, or (for MCP) `--no-mcp` turns it off.
+//! Built-in extensions. The `extensions` setting can exclude these with `-builtin:<name>`.
+//! `--no-extensions` disables them all and `--no-mcp` disables MCP.
 
 mod codemode;
 mod codemode_host;
+mod compactv2;
 mod factories;
 pub mod mcp;
 mod mcp_api;
 mod mcp_elicitation;
+mod swarm;
+mod todo;
 mod tool_search;
 
 use std::sync::Arc;
@@ -18,9 +20,18 @@ use pi_mcp::runtime::McpSignInPrompt;
 use serde_json::Value;
 
 pub use self::codemode::{CODEMODE_DOCS, SessionCodemodeTool, codemode_docs_path};
+pub use self::compactv2::{CompactV2RetryMode, CompactV2SlashCommand, parse_compact_v2_slash};
+#[cfg(feature = "compatibility")]
 pub(crate) use self::factories::factory_definition;
 pub use self::mcp::{LoadMcpConfigFn, McpSessionOptions};
 pub use self::mcp_api::split_mcp_args;
+pub use self::swarm::{
+    BoardMessage, ChannelInfo, FeedbackAck, MemberRole, MemberState, ModelQuotaView, OverviewAttention, OverviewItem,
+    OverviewPhase, OverviewRef, OverviewWorkstream, SwarmMemberSnapshot, SwarmOverview, SwarmSlashCommand,
+    SwarmSnapshot, SwarmStep, SwarmStepStatus, WakeMode, WorkspaceMode, format_duration, parse_swarm_slash,
+    single_line_excerpt,
+};
+pub use self::todo::{TodoItem, TodoStatus};
 pub use self::tool_search::ToolSearchTool;
 pub use pi_mcp::NotifyLevel;
 
@@ -30,7 +41,18 @@ use crate::resources::source_info::BUILTIN_PATH_PREFIX;
 
 /// Names of the built-in extensions, listed as `builtin:<name>` extension resources.
 /// `llama.cpp` is toggled here too; its provider is wired elsewhere.
-pub const BUILTIN_EXTENSIONS: [&str; 4] = ["llama.cpp", "codemode", "tool-search", "mcp"];
+pub const BUILTIN_EXTENSIONS: &[&str] = &[
+    "llama.cpp",
+    "codemode",
+    "tool-search",
+    "mcp",
+    #[cfg(not(feature = "compatibility"))]
+    "compactv2",
+    #[cfg(not(feature = "compatibility"))]
+    "swarm",
+    #[cfg(not(feature = "compatibility"))]
+    "todo",
+];
 
 /// Shows a message to the user (upstream `ctx.ui.notify`).
 pub type NotifyFn = Arc<dyn Fn(&str, NotifyLevel) + Send + Sync>;
@@ -40,9 +62,12 @@ const MAX_QUEUED_NOTICES: usize = 32;
 
 #[derive(Default)]
 pub(crate) struct BuiltinState {
-    /// The built-in `codemode` and `tool_search` tools, told apart from other tools of those names.
+    /// Tool handles distinguish registrations of the same name.
     pub codemode: Option<SharedTool>,
     pub tool_search: Option<SharedTool>,
+    pub compact_v2: Option<Arc<compactv2::CompactV2Runtime>>,
+    pub swarm: Option<Arc<swarm::SwarmTool>>,
+    pub todo: Option<Arc<todo::TodoTool>>,
     pub mcp: Option<McpManager>,
     pub mcp_options: McpSessionOptions,
     /// MCP tools as last registered with the session.
@@ -51,6 +76,7 @@ pub(crate) struct BuiltinState {
     pub notify: Option<NotifyFn>,
     pub notices: Vec<(String, NotifyLevel)>,
     /// An extension's `createMcpExtension()` started MCP for the session.
+    #[cfg(feature = "compatibility")]
     pub factory_mcp: bool,
 }
 
@@ -62,6 +88,7 @@ pub(crate) fn same_tool(a: &SharedTool, b: &SharedTool) -> bool {
 impl AgentSession {
     /// Whether the built-in extension `name` (such as `mcp`) is enabled for this session.
     pub fn builtin_extension_enabled(&self, name: &str) -> bool {
+        #[cfg(feature = "compatibility")]
         if name == "mcp" && lock(&self.builtins).factory_mcp {
             return true;
         }
@@ -124,12 +151,11 @@ impl AgentSession {
         }
     }
 
-    /// Register or remove the built-in `codemode` and `tool_search` tools as their toggles say.
-    /// Both register inactive; the registry is refreshed by the caller.
+    /// Reconcile built-in tool registrations with their resource toggles.
     pub(crate) fn install_builtin_tools(&self) {
-        let (codemode, tool_search) = {
+        let (codemode, tool_search, todo) = {
             let builtins = lock(&self.builtins);
-            (builtins.codemode.clone(), builtins.tool_search.clone())
+            (builtins.codemode.clone(), builtins.tool_search.clone(), builtins.todo.clone())
         };
         let codemode = match (self.builtin_extension_enabled("codemode"), codemode) {
             (false, _) => None,
@@ -147,24 +173,41 @@ impl AgentSession {
             (true, Some(existing)) => Some(existing),
             (true, None) => Some(Arc::new(ToolSearchTool::new(self.weak.clone())) as SharedTool),
         };
-        let (old_codemode, old_search) = {
+        if self.builtin_extension_enabled("swarm") && lock(&self.builtins).swarm.is_none() {
+            let tool = Arc::new(swarm::SwarmTool::for_coordinator(swarm::SwarmRuntime::new(self)));
+            lock(&self.builtins).swarm.get_or_insert(tool);
+        } else if !self.builtin_extension_enabled("swarm") {
+            self.disable_swarm();
+        }
+        if !self.builtin_extension_enabled("compactv2") {
+            self.dispose_compact_v2();
+        }
+        let todo = self.builtin_extension_enabled("todo").then(|| todo::TodoTool::load(self, todo));
+        let (old_codemode, old_search, old_todo) = {
             let mut builtins = lock(&self.builtins);
-            let old = (builtins.codemode.take(), builtins.tool_search.take());
-            builtins.codemode = codemode.clone();
-            builtins.tool_search = tool_search.clone();
-            old
+            (
+                std::mem::replace(&mut builtins.codemode, codemode.clone()),
+                std::mem::replace(&mut builtins.tool_search, tool_search.clone()),
+                std::mem::replace(&mut builtins.todo, todo.clone()),
+            )
         };
         let mut tools = lock(&self.tools);
-        for (old, current, extension) in
-            [(old_codemode, codemode, "codemode"), (old_search, tool_search, "tool-search")]
-        {
+        for (old, current, extension) in [
+            (old_codemode, codemode, "codemode"),
+            (old_search, tool_search, "tool-search"),
+            (old_todo.map(|tool| tool as SharedTool), todo.map(|tool| tool as SharedTool), "todo"),
+        ] {
             match (old, current) {
                 (Some(old), None) => {
                     if tools.registered_tool(old.name()).is_some_and(|registered| same_tool(registered, &old)) {
                         tools.unregister(old.name());
                     }
                 }
-                (old, Some(current)) if old.as_ref().is_none_or(|old| !same_tool(old, &current)) => {
+                (old, Some(current))
+                    if tools.registered_tool(current.name()).is_none_or(|registered| {
+                        old.as_ref().is_some_and(|old| same_tool(registered, old) && !same_tool(old, &current))
+                    }) =>
+                {
                     tools.register(vec![current], &ToolSource::builtin(extension));
                 }
                 _ => {}

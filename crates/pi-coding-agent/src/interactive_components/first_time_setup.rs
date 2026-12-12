@@ -75,7 +75,7 @@ impl FirstTimeSetupComponent {
         container.add_child(spacer(1));
         container.add_child(text(&pi_logo_large_lines().join("\n"), 1, 0));
         container.add_child(spacer(1));
-        let welcome = format!("Welcome to {APP_NAME}, the minimal coding agent.");
+        let welcome = format!("Welcome to {}, the minimal coding agent.", crate::resources::brand::app_title());
         container.add_child(text(&theme.fg(ThemeColor::Accent, &theme.bold(&welcome)), 1, 0));
         container.add_child(spacer(1));
 

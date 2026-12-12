@@ -20,6 +20,7 @@ mod mcp_elicitation;
 mod native;
 mod native_contracts;
 mod native_provider;
+mod native_rust;
 mod native_usage;
 mod provider;
 mod provider_compose;

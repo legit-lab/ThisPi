@@ -16,8 +16,12 @@ use tokio_util::sync::CancellationToken;
 
 use crate::settings::SettingsManager;
 
-/// The codemode reference: globals, tool results, `store()`, the `models` API, and limits.
-pub const CODEMODE_DOCS: &str = include_str!("codemode.md");
+/// The codemode reference for the selected runtime.
+pub const CODEMODE_DOCS: &str = if pi_codemode::CODEMODE_COMPATIBILITY {
+    include_str!("codemode.md")
+} else {
+    pi_codemode::CODEMODE_PLAN_DESCRIPTION
+};
 
 /// Write the embedded reference to `<agent dir>/docs/codemode.md` when it differs, so the model
 /// can read the path the description names. Returns the path.
@@ -73,7 +77,7 @@ impl SessionCodemodeTool {
         docs_path: &Path,
         overrides: CodemodeOverrides,
     ) -> Self {
-        let models = host.models().is_some() && overrides.models != Some(false);
+        let models = pi_codemode::CODEMODE_COMPATIBILITY && host.models().is_some() && overrides.models != Some(false);
         let docs_path = docs_path.display().to_string();
         let options = Self::options_from(&settings, models, &docs_path, &overrides);
         Self { inner: CodemodeTool::new(host, options), settings, models, docs_path, overrides }
@@ -133,7 +137,7 @@ impl AgentTool for SessionCodemodeTool {
     }
 
     /// Activate it with `--tools`, the `defaultTools` setting, or the active tool set; MCP
-    /// activates it when MCP tools are only reachable from scripts.
+    /// activates it when MCP tools are only reachable through code mode.
     fn default_active(&self) -> bool {
         false
     }

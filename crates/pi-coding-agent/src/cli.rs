@@ -105,7 +105,7 @@ pub struct Args {
     pub offline: bool,
     /// `--tui-mode regular|fullscreen` (TUI stream).
     pub tui_mode: Option<TuiMode>,
-    /// `--extension-runtime quickjs|node|auto` (pi-rust).
+    /// `--extension-runtime native|quickjs|node|auto`.
     pub extension_runtime: Option<ExtensionRuntime>,
     /// `--verbose`: force verbose startup over `quietStartup`.
     pub verbose: bool,
@@ -289,11 +289,11 @@ pub fn parse_args(raw: &[String]) -> Args {
             "--extension-runtime" => match option_value(&mut index) {
                 Some(name) => match ExtensionRuntime::parse(&name) {
                     Some(runtime) => args.extension_runtime = Some(runtime),
-                    None => args
-                        .errors
-                        .push(format!("Invalid extension runtime \"{name}\". Valid values: quickjs, node, auto")),
+                    None => args.errors.push(format!(
+                        "Invalid extension runtime \"{name}\". Valid values: native, quickjs, node, auto"
+                    )),
                 },
-                None => args.errors.push("--extension-runtime requires quickjs, node, or auto".into()),
+                None => args.errors.push("--extension-runtime requires native, quickjs, node, or auto".into()),
             },
             "--verbose" => args.verbose = true,
             "-a" | "--approve" => args.project_trust_override = Some(true),

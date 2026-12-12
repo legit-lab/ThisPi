@@ -254,12 +254,14 @@ fn distribution_label(agent: &RegistryAgent) -> String {
     let distribution = &agent.distribution;
     if let Some(key) = platform_key().filter(|key| distribution.binary.contains_key(*key)) {
         format!("binary for {key}")
-    } else if let Some(npx) = &distribution.npx {
+    } else if let Some(npx) = distribution.npx_for_build() {
         format!("npx {}", npx.package)
     } else if let Some(uvx) = &distribution.uvx {
         format!("uvx {}", uvx.package)
     } else if let Some(local) = &agent.local {
         format!("{} on PATH", local.program)
+    } else if distribution.npx.is_some() {
+        "npx (Compatibility build)".into()
     } else {
         "none for this platform".into()
     }

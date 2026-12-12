@@ -1,5 +1,4 @@
-//! `/bug` upload (upstream `core/bug-report-upload.ts`): multipart report files to pi-rust.com,
-//! or to `PI_BUG_REPORT_URL`. Upstream posts them to its Radius gateway.
+//! `/bug` multipart upload to an explicitly configured report server.
 
 use pi_ai::auth::oauth::{DEFAULT_RADIUS_GATEWAY, normalize_radius_gateway_url};
 use serde_json::Value;
@@ -9,7 +8,6 @@ use super::bug_report::{BugReportBundle, bug_report_files};
 
 pub const ENV_RADIUS_GATEWAY: &str = "PI_RADIUS_GATEWAY";
 pub const ENV_BUG_REPORT_URL: &str = "PI_BUG_REPORT_URL";
-pub const DEFAULT_BUG_REPORT_URL: &str = "https://pi-rust.com";
 
 /// The Radius gateway origin, honoring `PI_RADIUS_GATEWAY`.
 pub fn radius_gateway_url() -> String {
@@ -17,11 +15,11 @@ pub fn radius_gateway_url() -> String {
     normalize_radius_gateway_url(configured.as_deref().unwrap_or(DEFAULT_RADIUS_GATEWAY))
 }
 
-/// The bug report server origin, honoring `PI_BUG_REPORT_URL`.
-pub fn bug_report_url() -> String {
-    pi_ai::env::process_env_value(ENV_BUG_REPORT_URL)
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| DEFAULT_BUG_REPORT_URL.to_string())
+/// The HTTP(S) bug report server configured through `PI_BUG_REPORT_URL`.
+pub fn bug_report_base_url() -> Option<String> {
+    pi_ai::env::process_env_value(ENV_BUG_REPORT_URL).filter(|value| {
+        reqwest::Url::parse(value).is_ok_and(|url| matches!(url.scheme(), "http" | "https") && url.has_host())
+    })
 }
 
 /// A multipart body with one file part per report file, and its content type.
@@ -45,7 +43,7 @@ pub fn multipart_body(bundle: &BugReportBundle, boundary: &str) -> (Vec<u8>, Str
 
 #[derive(Clone, Debug, Default)]
 pub struct UploadBugReportOptions {
-    /// The server origin; [`bug_report_url`] by default.
+    /// The server origin, overriding [`bug_report_base_url`] when set.
     pub gateway_url: Option<String>,
     pub client: Option<reqwest::Client>,
 }
@@ -56,7 +54,9 @@ pub async fn upload_bug_report(
     options: &UploadBugReportOptions,
     cancel: &CancellationToken,
 ) -> Result<String, String> {
-    let gateway = options.gateway_url.clone().unwrap_or_else(bug_report_url);
+    let unconfigured =
+        || format!("Bug report upload requires a valid {ENV_BUG_REPORT_URL}. Use Export as Zip instead.");
+    let gateway = options.gateway_url.clone().or_else(bug_report_base_url).ok_or_else(unconfigured)?;
     let url = reqwest::Url::parse(&gateway)
         .and_then(|base| base.join("/v1/bug-reports"))
         .map_err(|error| format!("Bug report upload failed: {error}"))?;

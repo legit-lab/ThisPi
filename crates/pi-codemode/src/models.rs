@@ -15,13 +15,10 @@ use crate::calls::{
     usage_from_value,
 };
 use crate::discovery::spread_args;
-use crate::host::{CodemodeHost, ModelType};
+use crate::host::{CodemodeHost, MAX_CONCURRENT_MODEL_CALLS, ModelType};
 use crate::js::js_stringify;
 use crate::model_checks::{check_classifier_context, check_images_context, describe_value};
 use crate::sandbox::SandboxFunction;
-
-/// `models.classify()` and `models.generateImages()` calls one script may have in flight.
-pub const MAX_CONCURRENT_MODEL_CALLS: usize = 4;
 
 /// Totals of the script's `models.*` calls.
 #[derive(Default)]

@@ -44,6 +44,10 @@ impl InteractiveMode {
     /// Shows the auth methods of the agent and runs the chosen one: a terminal method runs while
     /// the TUI is stopped, an agent method goes to `authenticate`.
     pub(super) fn acp_login(&self, entry: AcpAgentEntry) {
+        if entry.requires_compatibility() {
+            return self
+                .show_error(&format!("{} requires the Compatibility build for its npx distribution", entry.name));
+        }
         let launch = register::launch(&entry);
         let cwd = self.session().cwd().to_path_buf();
         self.spawn(move |mode| async move {

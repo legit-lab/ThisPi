@@ -9,19 +9,32 @@ pub(crate) mod convert;
 pub mod inline;
 pub mod loader;
 mod login_bridge;
+#[cfg(feature = "compatibility")]
 mod modules;
+mod native_host;
+#[cfg(feature = "compatibility")]
 mod native_provider;
+mod native_transport;
 mod ops;
+#[cfg(feature = "compatibility")]
 mod ops_ai;
 mod ops_async;
+#[cfg(feature = "compatibility")]
 mod ops_builtins;
 mod ops_host;
+#[cfg(feature = "compatibility")]
 mod ops_sdk;
+#[cfg(feature = "compatibility")]
 mod ops_sdk_create;
+#[cfg(feature = "compatibility")]
 mod ops_sdk_model_runtime;
+#[cfg(feature = "compatibility")]
 mod ops_sdk_packages;
+#[cfg(feature = "compatibility")]
 mod ops_sdk_resources;
+#[cfg(feature = "compatibility")]
 mod ops_sdk_settings;
+#[cfg(feature = "compatibility")]
 mod ops_sdk_storage;
 mod ops_session;
 mod ops_ui;
@@ -31,14 +44,16 @@ pub mod registry;
 mod replace;
 pub mod rpc;
 pub mod runner;
-#[cfg(test)]
+#[cfg(all(test, feature = "compatibility"))]
 mod sdk_settings_tests;
 mod session;
-#[cfg(test)]
+#[cfg(all(test, feature = "compatibility"))]
 mod session_entries_tests;
+#[cfg(feature = "compatibility")]
 pub(crate) mod shell;
 pub mod tool;
 mod tui_hooks;
+pub(crate) mod values;
 pub mod vendor;
 
 pub use component::{ComponentFactory, ComponentKind, CustomRequest, JsComponent};

@@ -26,7 +26,8 @@ pub const API_KEY_ENV_VARS: &[(&str, &[&str])] = &[
     ("anthropic", &[ANTHROPIC_AUTH_TOKEN_ENV, ANTHROPIC_OAUTH_TOKEN_ENV, ANTHROPIC_API_KEY_ENV]),
     ("ant-ling", &["ANT_LING_API_KEY"]),
     ("qwen-token-plan", &["QWEN_TOKEN_PLAN_API_KEY"]),
-    ("qwen-token-plan-individual", &["QWEN_TOKEN_PLAN_API_KEY"]),
+    ("qwen-token-plan-individual", &["QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY", "QWEN_TOKEN_PLAN_API_KEY"]),
+    ("qwen-token-plan-individual-cn", &["QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY", "QWEN_TOKEN_PLAN_CN_API_KEY"]),
     ("qwen-token-plan-cn", &["QWEN_TOKEN_PLAN_CN_API_KEY"]),
     ("openai", &["OPENAI_API_KEY"]),
     ("azure", &["AZURE_OPENAI_API_KEY"]),
@@ -289,7 +290,6 @@ mod tests {
     fn table_covers_upstream_providers() {
         for (provider, name) in [
             ("ant-ling", "ANT_LING_API_KEY"),
-            ("qwen-token-plan-individual", "QWEN_TOKEN_PLAN_API_KEY"),
             ("zai-coding-cn", "ZAI_CODING_CN_API_KEY"),
             ("minimax-cn", "MINIMAX_CN_API_KEY"),
             ("moonshotai-cn", "MOONSHOT_API_KEY"),
@@ -301,6 +301,14 @@ mod tests {
             assert_eq!(api_key_env_vars(provider), [name], "{provider}");
         }
         assert!(api_key_env_vars("unknown").is_empty());
+        assert_eq!(
+            api_key_env_vars("qwen-token-plan-individual"),
+            ["QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY", "QWEN_TOKEN_PLAN_API_KEY"]
+        );
+        assert_eq!(
+            api_key_env_vars("qwen-token-plan-individual-cn"),
+            ["QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY", "QWEN_TOKEN_PLAN_CN_API_KEY"]
+        );
     }
 
     #[test]

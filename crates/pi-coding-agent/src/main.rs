@@ -320,7 +320,34 @@ fn report(diagnostics: &[RuntimeDiagnostic]) {
     }
 }
 
+fn take_agent_dir_arg(raw: Vec<String>) -> Result<(Vec<String>, Option<String>), &'static str> {
+    let mut rest = Vec::with_capacity(raw.len());
+    let mut agent_dir = None;
+    let mut args = raw.into_iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--" => {
+                rest.push(arg);
+                rest.extend(args);
+                break;
+            }
+            "--agent-dir" => {
+                agent_dir = Some(args.next().filter(|dir| !dir.is_empty()).ok_or("--agent-dir requires a directory")?);
+            }
+            _ => rest.push(arg),
+        }
+    }
+    Ok((rest, agent_dir))
+}
+
 async fn run(raw: Vec<String>) -> anyhow::Result<i32> {
+    let (raw, profile) = take_agent_dir_arg(raw).map_err(anyhow::Error::msg)?;
+    if let Some(profile) = profile {
+        use pi_coding_agent::resources::paths::{normalize, normalize_path_input};
+        let absolute = std::path::absolute(normalize_path_input(&profile))?;
+        let profile = normalize(&absolute);
+        set_child_process_env(pi_coding_agent::resources::brand::agent_dir_env_var(), profile.to_string_lossy());
+    }
     if pi_coding_agent::experimental::process::run_internal_process_from_env(&raw).await? {
         return Ok(0);
     }
@@ -639,6 +666,7 @@ const STACK_SIZE: usize = 8 * 1024 * 1024;
 
 fn main() {
     // child_process.fork in an extension starts this binary to run a script like node.
+    #[cfg(feature = "compatibility")]
     if let Some(code) = pi_js::runner::child_main() {
         std::process::exit(code);
     }
@@ -668,6 +696,20 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extracts_the_last_agent_dir_before_the_option_terminator() {
+        let raw = ["--agent-dir", "old", "list", "--agent-dir", "new path", "--", "--agent-dir", "prompt"];
+        let (args, profile) = take_agent_dir_arg(raw.map(String::from).to_vec()).unwrap();
+        assert_eq!(profile.as_deref(), Some("new path"));
+        assert_eq!(args, ["list", "--", "--agent-dir", "prompt"]);
+        for raw in [vec!["--agent-dir"], vec!["--agent-dir", ""]] {
+            assert_eq!(
+                take_agent_dir_arg(raw.into_iter().map(String::from).collect()),
+                Err("--agent-dir requires a directory")
+            );
+        }
+    }
 
     #[test]
     fn reports_a_deleted_startup_directory() {

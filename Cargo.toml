@@ -27,7 +27,8 @@ exclude = ["vendor/rquickjs-sys"]
 version = "0.12.45"
 edition = "2024"
 license = "MIT"
-repository = "https://github.com/yannelli/pi-rust"
+# Inherited by member manifests. The release repository is set at build time with THISPI_RELEASE_REPO.
+repository = "https://github.com/legit-lab/ThisPi"
 rust-version = "1.85"
 publish = false
 
@@ -73,12 +74,10 @@ lto = "thin"
 codegen-units = 1
 strip = true
 
-# Line tables keep backtraces readable while cutting debug-build disk use.
+# Keep local development and test artifacts compact. Override debug information for a dedicated debugging build.
 [profile.dev]
-debug = "line-tables-only"
-
-[profile.dev.package."*"]
 debug = false
+incremental = false
 
 # Unoptimized QuickJS C frames are large enough on some compilers that deep JS recursion
 # hits the engine stack limit early in debug builds, so the engine is always optimized.

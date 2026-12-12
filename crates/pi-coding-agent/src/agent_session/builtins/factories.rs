@@ -3,19 +3,26 @@
 //! they register run the native `codemode` and `tool_search` of a session, and the MCP factory
 //! starts the session's native MCP support.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(feature = "compatibility")]
+use std::path::PathBuf;
 use std::sync::{Arc, Weak};
+#[cfg(feature = "compatibility")]
 use std::time::Duration;
 
 use pi_agent::SharedTool;
 use pi_codemode::CodemodeMode;
-use serde_json::{Map, Value, json};
+use serde_json::Value;
+#[cfg(feature = "compatibility")]
+use serde_json::{Map, json};
 
 use super::codemode::CodemodeOverrides;
 use super::codemode_host::SessionCodemodeHost;
 use super::{SessionCodemodeTool, ToolSearchTool, codemode_docs_path};
+use crate::agent_session::AgentSession;
+#[cfg(feature = "compatibility")]
+use crate::agent_session::lock;
 use crate::agent_session::model_runtime::ModelRuntime;
-use crate::agent_session::{AgentSession, lock};
 use crate::settings::SettingsManager;
 
 /// Upstream reads `mode` as `only` or anything else, and takes any `inlineBudget` number.
@@ -45,6 +52,7 @@ fn build(
 }
 
 /// The definition fields of factory tool `name` before a session exists, as the factory registers it.
+#[cfg(feature = "compatibility")]
 pub(crate) fn factory_definition(
     runtime: Arc<ModelRuntime>,
     agent_dir: &Path,
@@ -80,6 +88,7 @@ impl AgentSession {
 
     /// `createMcpExtension` on `session_start`: run native MCP for this session, also when
     /// `builtin:mcp` is off, with the factory's `logPath` and `startupWaitMs`.
+    #[cfg(feature = "compatibility")]
     pub(crate) fn start_factory_mcp(&self, options: &Value) {
         {
             let mut builtins = lock(&self.builtins);

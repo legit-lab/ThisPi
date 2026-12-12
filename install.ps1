@@ -1,11 +1,11 @@
-# Install pi (pi-rust) on Windows: irm https://raw.githubusercontent.com/yannelli/pi-rust/main/install.ps1 | iex
-# Settings: PI_VERSION (default: latest), PI_INSTALL_DIR (default: %LOCALAPPDATA%\Programs\pi), PI_RELEASES_URL.
+# Install ThisPi on Windows: .\install.ps1
+# Set THISPI_RELEASE_REPO=owner/repo or PI_RELEASES_URL to select the release source.
+# Settings: PI_VERSION (default: latest), PI_INSTALL_DIR (default: %LOCALAPPDATA%\Programs\pi).
 # Runs in a script block so `irm | iex` leaves no variables or preferences behind in the session.
 
 & {
     $ErrorActionPreference = 'Stop'
     $ProgressPreference = 'SilentlyContinue'
-    $repoUrl = 'https://github.com/yannelli/pi-rust'
 
     function Get-PiFile([string]$Url, [string]$OutFile, [string]$Hint) {
         try {
@@ -16,7 +16,19 @@
     }
 
     if ($PSVersionTable.PSEdition -eq 'Core' -and -not $IsWindows) {
-        throw 'install.ps1 is for Windows. On Linux and macOS, run: curl -fsSL https://raw.githubusercontent.com/yannelli/pi-rust/main/install.sh | sh'
+        throw 'install.ps1 is for Windows. On Linux and macOS, run sh install.sh from the ThisPi checkout.'
+    }
+    if ($env:PI_RELEASES_URL) {
+        $base = $env:PI_RELEASES_URL.TrimEnd('/')
+    } else {
+        $repo = $env:THISPI_RELEASE_REPO
+        if (-not $repo) {
+            throw 'Set THISPI_RELEASE_REPO to a GitHub owner/repo or set PI_RELEASES_URL to a release mirror.'
+        }
+        if ($repo -cnotmatch '\A[a-zA-Z0-9_-]+/(?!\.{1,2}\z)[a-zA-Z0-9_.-]+\z') {
+            throw 'THISPI_RELEASE_REPO must be a GitHub owner/repo.'
+        }
+        $base = "https://github.com/$repo/releases"
     }
     if ($PSVersionTable.PSVersion.Major -lt 6) {
         [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
@@ -31,7 +43,6 @@
         default { throw "No pi release for Windows on $arch. Releases cover x64 and arm64." }
     }
 
-    $base = if ($env:PI_RELEASES_URL) { $env:PI_RELEASES_URL.TrimEnd('/') } else { "$repoUrl/releases" }
     $version = if ($env:PI_VERSION) { $env:PI_VERSION } else { 'latest' }
     if ($env:PI_INSTALL_DIR) {
         $dir = $env:PI_INSTALL_DIR
@@ -57,7 +68,7 @@
             $wanted = "pi-v$($version.TrimStart('v'))-$target.zip"
         }
         $sumsFile = Join-Path $tmp 'SHA256SUMS'
-        Get-PiFile $sumsUrl $sumsFile " Check PI_VERSION and the releases at $repoUrl/releases."
+        Get-PiFile $sumsUrl $sumsFile " Check PI_VERSION and the releases at $base."
         $sums = @{}
         foreach ($line in Get-Content -LiteralPath $sumsFile) {
             if ($line -match '^([0-9a-fA-F]{64})\s+\*?(\S+)\s*$') { $sums[$Matches[2]] = $Matches[1].ToLowerInvariant() }

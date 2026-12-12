@@ -69,8 +69,13 @@ impl MockMarketplace {
 
     /// An index for the host target whose binary archive holds `content`.
     pub fn release(&self, tag: &str, extensions: &[&str], content: &str) -> Value {
+        self.release_bytes(tag, extensions, content.as_bytes())
+    }
+
+    #[cfg(test)]
+    pub fn release_bytes(&self, tag: &str, extensions: &[&str], content: &[u8]) -> Value {
         let target = host_target().unwrap();
-        let archive = binary_archive(target, content);
+        let archive = binary_archive(target, content).unwrap();
         let path = Self::archive_path(tag);
         let asset = json!({ "url": format!("{}{path}", self.server.url), "sha256": sha256_hex(&archive), "size": archive.len() });
         self.put(&path, archive);
@@ -91,20 +96,20 @@ impl MockMarketplace {
     }
 
     pub fn marketplace(&self, agent_dir: &Path, offline: bool) -> Marketplace {
+        let key = base64::engine::general_purpose::STANDARD.encode(self.public_key());
         Marketplace::new(agent_dir.to_path_buf(), client(), offline)
-            .with_public_key(self.public_key())
-            .with_base_url(&self.server.url)
+            .with_registry_settings(Some(&self.server.url), Some(&key))
     }
 }
 
 /// The release archive layout: `<binary>-<target>/<binary>[.exe]`.
-pub(crate) fn binary_archive(target: &str, content: &str) -> Vec<u8> {
+fn binary_archive(target: &str, content: &[u8]) -> anyhow::Result<Vec<u8>> {
     let folder = format!("{BINARY}-{target}");
     if is_windows_target(target) {
         let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-        writer.start_file(format!("{folder}/{BINARY}.exe"), zip::write::SimpleFileOptions::default()).unwrap();
-        writer.write_all(content.as_bytes()).unwrap();
-        return writer.finish().unwrap().into_inner();
+        writer.start_file(format!("{folder}/{BINARY}.exe"), zip::write::SimpleFileOptions::default())?;
+        writer.write_all(content)?;
+        return Ok(writer.finish()?.into_inner());
     }
     let encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
     let mut builder = tar::Builder::new(encoder);
@@ -112,6 +117,6 @@ pub(crate) fn binary_archive(target: &str, content: &str) -> Vec<u8> {
     header.set_size(content.len() as u64);
     header.set_mode(0o644);
     header.set_entry_type(tar::EntryType::Regular);
-    builder.append_data(&mut header, format!("{folder}/{BINARY}"), content.as_bytes()).unwrap();
-    builder.into_inner().unwrap().finish().unwrap()
+    builder.append_data(&mut header, format!("{folder}/{BINARY}"), content)?;
+    Ok(builder.into_inner()?.finish()?)
 }

@@ -15,8 +15,6 @@ use crate::platform::version_check::LatestPiRelease;
 use crate::resources::brand::APP_NAME;
 use crate::theme::{ThemeColor, theme};
 
-const RELEASES_URL: &str = "https://github.com/yannelli/pi-rust/releases";
-
 fn warning_border() -> DynamicBorder {
     DynamicBorder::with_color(|text: &str| theme().fg(ThemeColor::Warning, text))
 }
@@ -82,12 +80,15 @@ impl InteractiveMode {
             self.add_to_chat(component(Markdown::new(note, 1, 0, markdown, Some(style), MarkdownOptions::default())));
             self.add_to_chat(component(Spacer::new(1)));
         }
-        let releases = move || {
-            let link = theme().fg(ThemeColor::Accent, RELEASES_URL);
-            let link = if get_capabilities().hyperlinks { hyperlink(&link, RELEASES_URL) } else { link };
-            format!("{}{link}", theme().fg(ThemeColor::Muted, "Changelog: "))
-        };
-        self.add_to_chat(component(ThemedText::new(releases, 1, 0)));
+        if let Some(repo) = crate::update::release::release_repository() {
+            let url = format!("https://github.com/{repo}/releases");
+            let releases = move || {
+                let link = theme().fg(ThemeColor::Accent, &url);
+                let link = if get_capabilities().hyperlinks { hyperlink(&link, &url) } else { link };
+                format!("{}{link}", theme().fg(ThemeColor::Muted, "Changelog: "))
+            };
+            self.add_to_chat(component(ThemedText::new(releases, 1, 0)));
+        }
         self.add_to_chat(component(warning_border()));
         self.request_render();
     }

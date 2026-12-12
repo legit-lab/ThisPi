@@ -1,66 +1,59 @@
 # Install
 
+Set `THISPI_RELEASE_REPO` to the GitHub `owner/repo` that publishes your ThisPi builds. The GitHub examples below use that setting. To install from a mirror, set `PI_RELEASES_URL` to its releases base URL and run the installer from your checkout.
+
 ## Install script
 
-Linux and macOS:
+Replace `OWNER/REPO` with your release repository.
+
+**Linux and macOS**
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/yannelli/pi-rust/main/install.sh | sh
+export THISPI_RELEASE_REPO='OWNER/REPO'
+curl -fsSL "https://raw.githubusercontent.com/$THISPI_RELEASE_REPO/main/install.sh" | sh
 ```
 
-Windows (PowerShell):
+**Windows (PowerShell)**
 
 ```powershell
-irm https://raw.githubusercontent.com/yannelli/pi-rust/main/install.ps1 | iex
+$env:THISPI_RELEASE_REPO = 'OWNER/REPO'
+irm "https://raw.githubusercontent.com/$env:THISPI_RELEASE_REPO/main/install.ps1" | iex
 ```
 
-The script does these steps:
+From a checkout, run `sh ./install.sh` on Linux or macOS, or `.\install.ps1` in PowerShell on Windows.
 
-1. It downloads the latest release for your platform.
-2. It compares the archive with `SHA256SUMS`.
-3. It installs `pi` in `~/.local/bin`. On Windows, it installs `pi` in `%LOCALAPPDATA%\Programs\pi` and adds that folder to your user `Path`.
+The script downloads the latest release for your platform and checks the archive against `SHA256SUMS`. It installs `pi` in `~/.local/bin`. On Windows, it installs `pi` in `%LOCALAPPDATA%\Programs\pi` and adds that folder to your user `Path`.
 
-The scripts do not use sudo and do not send telemetry. `pi update --self` updates an installation from these scripts.
+The scripts do not use sudo or send telemetry. `pi update --self` updates a release installation.
 
 ### Script options
 
-To change the installation, set these environment variables:
-
 | Variable | Effect |
 | --- | --- |
-| `PI_VERSION` | Install this release, for example `0.5.3`, in place of the latest release. |
+| `THISPI_RELEASE_REPO` | GitHub release repository in `owner/repo` form. |
+| `PI_RELEASES_URL` | Explicit release mirror URL. Takes precedence over `THISPI_RELEASE_REPO`. |
+| `PI_VERSION` | Select a release by version or `v`-prefixed tag. Defaults to `latest`. |
 | `PI_INSTALL_DIR` | Install `pi` in this directory. |
-| `PI_RELEASES_URL` | Download from a mirror of `https://github.com/yannelli/pi-rust/releases`. |
 
-Do not set `PI_INSTALL_DIR` to `~/.cargo/bin`. `pi update --self` treats a binary there as a cargo installation.
+Use a directory outside `~/.cargo/bin` for release installs. `pi update --self` treats a binary there as a Cargo installation.
 
-The mirror in `PI_RELEASES_URL` must serve `latest/download/SHA256SUMS` and `download/<tag>/<file>`.
+The mirror must serve `latest/download/SHA256SUMS`, `download/<tag>/SHA256SUMS`, and `download/<tag>/<archive>`.
 
-Example:
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/yannelli/pi-rust/main/install.sh | PI_VERSION=0.5.3 sh
-```
-
-In PowerShell, set `$env:PI_VERSION = "0.5.3"` before `irm`.
+For a specific release, run `PI_VERSION=vX.Y.Z sh ./install.sh`. In PowerShell, set `$env:PI_VERSION = 'vX.Y.Z'` before running `install.ps1`. Substitute the tag you want to install.
 
 ## Homebrew
 
-On macOS and Linux (x86_64 and arm64):
+If your release publisher provides a Homebrew tap, replace `OWNER/TAP` with its tap name. The formula supports macOS and Linux on x86_64 and arm64.
 
 ```sh
-brew install yannelli/tap/pi
+brew install OWNER/TAP/pi
 ```
 
-The formula installs the release archive for your platform. To update, run `brew upgrade yannelli/tap/pi`. `pi update --self` does not replace a Homebrew installation.
+The formula installs the release archive for your platform. Use `brew upgrade OWNER/TAP/pi` to update a Homebrew installation.
 
 ## Manual install
 
-Each [release](https://github.com/yannelli/pi-rust/releases) has one archive for each platform and a `SHA256SUMS` file. Each archive contains a `pi-vX.Y.Z-<target>/` folder with these files:
-
-- `pi` or `pi.exe`
-- `README.md` and `CHANGELOG.md`
-- The license files
+Each release has one CLI archive per target and a `SHA256SUMS` file. Each archive contains a `pi-vX.Y.Z-<target>/` folder with `pi` or `pi.exe`, `README.md`, `CHANGELOG.md`, and license files.
 
 | Platform | Target |
 | --- | --- |
@@ -74,15 +67,14 @@ Each [release](https://github.com/yannelli/pi-rust/releases) has one archive for
 
 ### Linux and macOS
 
-The Linux binaries are static, so they run on all distributions, including Termux.
+The Linux binaries are static and also run on Termux.
 
 ```sh
 # Pick your target from the table.
 target=x86_64-unknown-linux-musl
-api=https://api.github.com/repos/yannelli/pi-rust/releases/latest
-base=https://github.com/yannelli/pi-rust/releases/download
+api="https://api.github.com/repos/$THISPI_RELEASE_REPO/releases/latest"
+base="https://github.com/$THISPI_RELEASE_REPO/releases/download"
 
-# Get the tag of the latest release.
 tag=$(curl -fsSL "$api" \
   | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p')
 file="pi-$tag-$target.tar.gz"
@@ -91,9 +83,7 @@ curl -fsSLO "$base/$tag/$file"
 curl -fsSLO "$base/$tag/SHA256SUMS"
 
 # On macOS, use shasum -a 256 -c - in place of sha256sum -c -.
-grep " $file$" SHA256SUMS | sha256sum -c -
-
-tar -xzf "$file"
+awk -v file="$file" '$2 == file' SHA256SUMS | sha256sum -c - && tar -xzf "$file"
 
 # ~/.local/bin must be on PATH.
 mkdir -p ~/.local/bin \
@@ -108,13 +98,19 @@ If macOS stops `pi` after a browser download, run `xattr -d com.apple.quarantine
 ```powershell
 # For Windows arm64, use aarch64-pc-windows-msvc.
 $target = "x86_64-pc-windows-msvc"
-$api = "https://api.github.com/repos/yannelli/pi-rust/releases/latest"
-$base = "https://github.com/yannelli/pi-rust/releases/download"
+$api = "https://api.github.com/repos/$env:THISPI_RELEASE_REPO/releases/latest"
+$base = "https://github.com/$env:THISPI_RELEASE_REPO/releases/download"
 
-# Get the tag of the latest release.
 $tag = (Invoke-RestMethod $api).tag_name
-Invoke-WebRequest "$base/$tag/pi-$tag-$target.zip" -OutFile pi.zip
-Expand-Archive pi.zip -DestinationPath "$env:LOCALAPPDATA\pi" -Force
+$file = "pi-$tag-$target.zip"
+Invoke-WebRequest "$base/$tag/$file" -OutFile $file
+Invoke-WebRequest "$base/$tag/SHA256SUMS" -OutFile SHA256SUMS
+$expected = Get-Content SHA256SUMS | ForEach-Object {
+  $hash, $name = $_ -split '\s+', 2
+  if ($name -eq $file) { $hash }
+}
+if ((Get-FileHash $file -Algorithm SHA256).Hash -ne $expected) { throw "Checksum mismatch for $file" }
+Expand-Archive $file -DestinationPath "$env:LOCALAPPDATA\pi" -Force
 $bin = "$env:LOCALAPPDATA\pi\pi-$tag-$target"
 [Environment]::SetEnvironmentVariable(
   "Path",
@@ -123,22 +119,20 @@ $bin = "$env:LOCALAPPDATA\pi\pi-$tag-$target"
 )
 ```
 
-Then open a new terminal. The `Path` change applies only to new terminals.
+Open a new terminal to pick up the user `Path` change.
 
 ### GitHub CLI
 
-To download the latest archive with the GitHub CLI, run this command:
+Substitute a target from the table to download its latest archive.
 
 ```sh
-gh release download --repo yannelli/pi-rust --pattern '*<target>*'
+gh release download --repo "$THISPI_RELEASE_REPO" --pattern '*<target>*'
 ```
 
-### Verify the build provenance
-
-Each release file has a signed build provenance attestation. To make sure that a file came from the Release workflow of this repository, run this command:
+Verify the signed build provenance from the Release workflow.
 
 ```sh
-gh attestation verify pi-$tag-$target.tar.gz --repo yannelli/pi-rust
+gh attestation verify "pi-$tag-$target.tar.gz" --repo "$THISPI_RELEASE_REPO"
 ```
 
 On Windows, use the `.zip` file name.
@@ -146,13 +140,15 @@ On Windows, use the `.zip` file name.
 ## Update
 
 - `pi update --self` replaces a release installation with the latest release.
-- `brew upgrade yannelli/tap/pi` updates a Homebrew installation.
+- `brew upgrade OWNER/TAP/pi` updates a Homebrew installation.
 - `pi update --models` updates the model catalogs.
 
 ## Build from source
 
-You need Rust 1.85 or newer.
+Use current stable Rust. The locked workspace includes dependencies that require Rust 1.97 or newer. Set `THISPI_RELEASE_REPO` before running Cargo to embed your release repository in the build.
 
 ```sh
-cargo install --path crates/pi-coding-agent
+cargo install --locked --no-default-features --features native --path crates/pi-coding-agent
 ```
+
+For legacy JavaScript or TypeScript extensions, build the Compatibility profile with `cargo install --locked --features compatibility --path crates/pi-coding-agent`. [Profiles and migration](../../../docs/EXTENSIONS.md)

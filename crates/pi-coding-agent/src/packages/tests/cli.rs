@@ -119,10 +119,19 @@ async fn update_uses_only_the_saved_project_trust() {
 
     ProjectTrustStore::new(&fixture.agent_dir).set(&fixture.cwd, Some(true)).unwrap();
     let result = run_with(&options, &buffers, "update --extensions").await;
-    assert_eq!(result.code, 0, "{}", result.stderr);
-    assert!(result.stdout.starts_with("Updating npm:fake-package...\n"));
-    let installs = runner.argvs(CallKind::Run);
-    assert_eq!(install_root(&installs[0]).unwrap(), fixture.cwd.join(".pi/npm"));
+    #[cfg(feature = "compatibility")]
+    {
+        assert_eq!(result.code, 0, "{}", result.stderr);
+        assert!(result.stdout.starts_with("Updating npm:fake-package...\n"));
+        let installs = runner.argvs(CallKind::Run);
+        assert_eq!(install_root(&installs[0]).unwrap(), fixture.cwd.join(".pi/npm"));
+    }
+    #[cfg(not(feature = "compatibility"))]
+    {
+        assert_eq!(result.code, 1);
+        assert!(result.stderr.contains("npm package commands require the Compatibility build"));
+        assert!(runner.calls().is_empty());
+    }
 }
 
 #[tokio::test]
@@ -205,7 +214,8 @@ async fn update_targets_call_the_models_and_self_update_owners() {
         sink.lock().unwrap().push(request);
         Box::pin(async { 0 })
     }));
-    fixture.set_global(json!({"npmCommand": ["pnpm"]}));
+    fixture.set_global(json!({"npmCommand": ["pnpm"], "selfUpdateCommand": ["my updater", "{version}"]}));
+    write(&fixture.cwd.join(".pi/settings.json"), r#"{"selfUpdateCommand":["project updater"]}"#);
     let all = run_with(&options, &buffers, "update --all --force").await;
     assert_eq!((all.code, all.stdout.as_str()), (0, "Updated packages\n"));
     let pi = run_with(&options, &buffers, "update pi").await;
@@ -213,6 +223,7 @@ async fn update_targets_call_the_models_and_self_update_owners() {
     let requests = requests.lock().unwrap();
     assert_eq!((requests.len(), requests[0].force, requests[1].force), (2, true, false));
     assert_eq!(requests[0].npm_command, Some(vec!["pnpm".to_string()]));
+    assert_eq!(requests[0].self_update_command, Some(vec!["my updater".into(), "{version}".into()]));
 }
 
 #[tokio::test]

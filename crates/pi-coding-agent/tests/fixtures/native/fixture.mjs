@@ -1,5 +1,6 @@
 // A native extension for the bridge tests. pi runs it in a child process as a Node-style script
 // (PI_JS_FORK=1) and it speaks the protocol of docs/extensions/native-protocol.md on stdio.
+import { appendFileSync } from "node:fs";
 import readline from "node:readline";
 
 let nextId = 1;
@@ -12,6 +13,11 @@ let footerSeen = false;
 
 const exitDelay = Number(process.env.NATIVE_EXIT_DELAY_MS ?? 0);
 const exit = () => setTimeout(() => process.exit(0), exitDelay);
+const lifecycleLog = process.env.NATIVE_LIFECYCLE_LOG;
+function recordLifecycle(event) {
+	if (lifecycleLog) appendFileSync(lifecycleLog, `${event}\n`);
+}
+if (lifecycleLog) process.once("exit", () => recordLifecycle("process-exit"));
 const send = (message) => process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
 const notify = (method, params) => send({ method, params });
 const request = (method, params) =>
@@ -314,7 +320,13 @@ const methods = {
 	event: onEvent,
 	"command.run": runCommand,
 	"autocomplete.suggest": suggest,
-	shutdown: () => null,
+	shutdown: async () => {
+		if (lifecycleLog) {
+			await new Promise((resolve) => setTimeout(resolve, 25));
+			recordLifecycle("shutdown-reply");
+		}
+		return null;
+	},
 };
 
 function onNotification({ method, params }) {
@@ -326,7 +338,10 @@ function onNotification({ method, params }) {
 		void append("native-footer", params.footer);
 	}
 	if (method === "initialized") notify("ui.notify", { message: "native ready" });
-	if (method === "exit") exit();
+	if (method === "exit") {
+		recordLifecycle("exit");
+		exit();
+	}
 }
 
 async function serve(message) {

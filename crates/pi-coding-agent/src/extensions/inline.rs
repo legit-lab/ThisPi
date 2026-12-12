@@ -4,14 +4,20 @@
 
 use std::sync::Arc;
 
+#[cfg(feature = "compatibility")]
+use super::values::HostError as JsError;
 use async_trait::async_trait;
 use pi_agent::SharedTool;
-use pi_js::JsError;
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(feature = "compatibility")]
+use serde_json::json;
 
+#[cfg(feature = "compatibility")]
 use super::loader::LoadEntry;
+#[cfg(feature = "compatibility")]
 use super::ops::Args;
 use super::runner::ExtensionRunner;
+#[cfg(feature = "compatibility")]
 use super::vendor::{specifier, vendor_root};
 use crate::agent_session::{AgentSession, lock};
 use crate::resources::source_info::BUILTIN_PATH_PREFIX;
@@ -62,6 +68,7 @@ pub fn inline_path(extension: &dyn InlineExtension) -> String {
     }
 }
 
+#[cfg(feature = "compatibility")]
 fn factory_source(index: usize, events: &[String]) -> String {
     let bridge = json!(specifier(&vendor_root(), "host/bridge.js"));
     format!(
@@ -84,25 +91,40 @@ impl ExtensionRunner {
             .filter(|extension| !extension.replaceable())
             .flat_map(|extension| extension.tools().iter().map(|tool| tool.name().to_string()).collect::<Vec<_>>())
             .collect();
+        #[cfg(feature = "compatibility")]
         let mut entries = Vec::new();
+        #[cfg(feature = "compatibility")]
         let mut files = Vec::new();
         for extension in extensions {
             if extension.replaceable() && extension.tools().iter().any(|tool| taken.contains(&tool.name().to_string()))
             {
                 continue;
             }
-            let index = {
-                let mut inline = lock(&self.inline);
-                inline.push(extension.clone());
-                inline.len() - 1
-            };
-            let file = vendor_root().join("inline").join(format!("{index}.js"));
-            files.push((file.clone(), factory_source(index, &extension.events())));
-            let path = inline_path(extension.as_ref());
-            entries.push(LoadEntry { path, resolved_path: file, source_info: None, native: None });
+            lock(&self.inline).push(extension.clone());
+            if self.is_native() {
+                continue;
+            }
+            #[cfg(feature = "compatibility")]
+            {
+                let index = lock(&self.inline).len() - 1;
+                let file = vendor_root().join("inline").join(format!("{index}.js"));
+                files.push((file.clone(), factory_source(index, &extension.events())));
+                let path = inline_path(extension.as_ref());
+                entries.push(LoadEntry { path, resolved_path: file, source_info: None, native: None });
+            }
         }
-        self.js().register_source_files(files);
-        self.load_entries(&entries).await;
+        if self.is_native() {
+            self.native_host.refresh_registry(self);
+            #[cfg(feature = "compatibility")]
+            return;
+        }
+        #[cfg(feature = "compatibility")]
+        {
+            if let Ok(js) = self.js() {
+                js.register_source_files(files);
+                self.load_entries(&entries).await;
+            }
+        }
     }
 
     /// Tools of the inline extensions by extension path.
@@ -113,6 +135,7 @@ impl ExtensionRunner {
 }
 
 /// `inline.event`: an event for the inline extension at an index.
+#[cfg(feature = "compatibility")]
 pub(crate) async fn event(runner: &Arc<ExtensionRunner>, args: &Args) -> Result<Value, JsError> {
     let extension = lock(&runner.inline).get(args.u64(0) as usize).cloned();
     let Some(extension) = extension else { return Ok(Value::Null) };

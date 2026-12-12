@@ -1,10 +1,11 @@
 // Native extensions (docs/extensions/native-protocol.md): a child process speaks JSON-RPC on
 // stdio, and this factory maps the protocol onto the `pi` API it receives.
 import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { call } from "./bridge.js";
 import { footerJson, hostMethods, needsCtx } from "./native_host.js";
 import { autocompleteFactory, createRegistrar } from "./native_register.js";
-import { createPeer, readLines, rpcError } from "./native_rpc.js";
+import { CANCELLED, createPeer, readLines, rpcError, RPC_LINE_BYTES } from "./native_rpc.js";
 import { createSurfaces } from "./native_ui.js";
 import { NOTIFY_SOURCE } from "./ui.js";
 
@@ -14,6 +15,30 @@ const SHUTDOWN_MS = 2000;
 const KILL_MS = 2000;
 const CTX_WAIT_MS = 30000;
 const POLL_MS = 250;
+const STDERR_LINE_BYTES = 64 * 1024;
+const STDIN_BACKLOG_BYTES = 2 * (RPC_LINE_BYTES + 1);
+const STDIN_BACKLOG_MESSAGES = 256;
+const MANAGED_TIMEOUTS = new Map([
+	["tool.execute", 5 * 60 * 1000],
+	["command.run", 5 * 60 * 1000],
+	["command.complete", 5000],
+	["autocomplete.suggest", 1500],
+	["event", 30000],
+	["shortcut.run", 30000],
+	["virtualModel.route", 30000],
+]);
+const MANAGED_ENV = new Set([
+	"PATH", "TMP", "TEMP", "TMPDIR", "LANG", "LANGUAGE", "LC_ALL", "LC_COLLATE", "LC_CTYPE", "LC_MESSAGES",
+	"LC_MONETARY", "LC_NUMERIC", "LC_TIME", "PI_EXT_LOG",
+]);
+const WINDOWS_ENV = new Set(["SYSTEMROOT", "WINDIR"]);
+const HOST_PERMISSIONS = new Map([
+	["auth.getProviderAuth", "providerCredentials"],
+	["exec", "subprocess"],
+	["mcp.callTool", "mcp"],
+	["event.context", "session"],
+	["llm.complete", "network"],
+]);
 /** Optional protocol parts this host speaks, sent in `initialize` as `features`. */
 const FEATURES = ["toolRenderers", "render.spinner", "render.refresh", "ui.getTheme", "theme_changed", "ui.working", "ui.chatStyle", "contextEntries", "toolResultExpander", "providerAuth", "contextEvents", "compactionInstructions"];
 /** What `footer_changed` and `theme_changed` subscribers watch: the reader and the notification. */
@@ -49,9 +74,38 @@ function logLine(state, line) {
 	console.error(`[${state.path}] ${line}`);
 }
 
-/** The extension factory of one `pi.native` entry: `{ command, args, env, extensionPath }`. */
+/** The extension factory of one `pi.native` entry. */
 export function nativeFactory(spec) {
 	return (pi) => loadNative(pi, spec);
+}
+
+function managedAuthorization({ permissions, pluginId }) {
+	if (permissions == null && pluginId == null) return undefined;
+	const allowed = new Set(Array.isArray(permissions) ? permissions : []);
+	const namespace = typeof pluginId === "string" && pluginId ? `pi-plugin-${pluginId}` : undefined;
+	return (method, params) => {
+		if (method === "pi.call") throw rpcError(-32003, "pi.call is unavailable to managed native plugins");
+		let permission = HOST_PERMISSIONS.get(method);
+		if (method.startsWith("session.") || method.startsWith("ctx.")) permission = "session";
+		if (method.startsWith("settings.")) permission = "settings";
+		if (permission && !allowed.has(permission)) throw rpcError(-32003, `${method} requires the ${permission} permission`);
+		if (permission === "settings" && (!namespace || params.namespace !== namespace)) {
+			throw rpcError(-32003, `${method} requires the plugin's own settings namespace`);
+		}
+	};
+}
+
+function childEnvironment(spec, managed) {
+	if (!managed) return { ...process.env, ...(spec.env ?? {}) };
+	const env = {};
+	const windows = process.platform === "win32";
+	for (const source of [process.env, spec.env ?? {}]) {
+		for (const [key, value] of Object.entries(source)) {
+			const name = windows ? key.toUpperCase() : key;
+			if (MANAGED_ENV.has(name) || (windows && WINDOWS_ENV.has(name))) env[name] = value;
+		}
+	}
+	return env;
 }
 
 function createState(pi, spec) {
@@ -85,19 +139,28 @@ function createState(pi, spec) {
 			return ctx;
 		},
 		capture(ctx) {
-			if (!ctx) return;
+			if (!ctx || state.dead) return;
 			state.ctx = ctx;
-			for (const resolve of state.ctxWaiters.splice(0)) resolve();
+			for (const finish of state.ctxWaiters) finish();
 			state.installAutocomplete();
 			state.startPoll();
 		},
-		ctxWaiters: [],
+		ctxWaiters: new Set(),
 		/** Requests sent before the first event wait for its ctx. */
-		whenCtx() {
-			if (state.ctx || state.commandCtx) return Promise.resolve();
-			return new Promise((resolve) => {
-				state.ctxWaiters.push(resolve);
-				setTimeout(resolve, CTX_WAIT_MS).unref?.();
+		whenCtx(signal) {
+			return new Promise((resolve, reject) => {
+				const finish = (error) => {
+					clearTimeout(timer);
+					signal.removeEventListener("abort", abort);
+					state.ctxWaiters.delete(finish);
+					if (error) reject(error);
+					else resolve();
+				};
+				const abort = () => finish(rpcError(CANCELLED, "Context request cancelled"));
+				const timer = setTimeout(() => finish(rpcError(-32002, "No event has reached this extension yet")), CTX_WAIT_MS);
+				timer.unref?.();
+				state.ctxWaiters.add(finish);
+				signal.addEventListener("abort", abort, { once: true });
 			});
 		},
 		/** The last JSON text of each watched kind (`footer`, `theme`); undefined until the first check. */
@@ -152,20 +215,33 @@ function initializeParams(state) {
 	};
 }
 
-function onExit(state, code, signal) {
+function finishChild(state, error) {
 	if (state.dead) return;
 	state.dead = true;
 	state.stopPoll();
-	const reason = signal ? `signal ${signal}` : `code ${code}`;
-	const message = `Native extension ${state.path} exited with ${reason}`;
-	state.peer.close(new Error(message));
+	clearTimeout(state.killTimer);
+	for (const finish of state.ctxWaiters) finish(error);
+	state.peer.close(error);
+	state.boundaryEvents.clear();
+	state.updates.clear();
 	state.surfaces.closeAll();
-	for (const unsubscribe of state.subscriptions.values()) unsubscribe();
+	for (const unsubscribe of state.subscriptions.values()) safe(unsubscribe);
 	state.subscriptions.clear();
 	if (state.stopping || !state.loaded) return;
-	if (!inTui(state)) state.log(message);
-	safe(() => state.ctx?.ui.notify(message, "error"));
+	if (!inTui(state)) state.log(error.message);
+	safe(() => state.ctx?.ui.notify(error.message, "error"));
 	safe(() => state.spec.forgetTools?.([...state.tools]));
+}
+
+function terminateChild(state, error) {
+	try {
+		finishChild(state, error);
+	} finally {
+		safe(() => state.child.kill("SIGKILL"));
+		state.child.stdin?.destroy();
+		state.child.stdout?.destroy();
+		state.child.stderr?.destroy();
+	}
 }
 
 async function stop(state) {
@@ -173,66 +249,108 @@ async function stop(state) {
 	state.stopping = true;
 	state.stopPoll();
 	await state.peer.request("shutdown", {}, { timeout: SHUTDOWN_MS }).catch(() => undefined);
+	if (state.dead) return;
 	state.peer.notify("exit");
-	state.child.stdin.end();
-	const timer = setTimeout(() => {
-		if (!state.dead) state.child.kill("SIGKILL");
+	if (state.dead) return;
+	state.child.stdin?.end();
+	state.killTimer = setTimeout(() => {
+		terminateChild(state, new Error(`Native extension ${state.path} did not exit after shutdown`));
 	}, KILL_MS);
-	timer.unref?.();
+	state.killTimer.unref?.();
 }
 
 async function loadNative(pi, spec) {
 	const state = createState(pi, spec);
-	const child = spawn(spec.command, spec.args ?? [], {
-		env: { ...process.env, ...(spec.env ?? {}) },
-		stdio: ["pipe", "pipe", "pipe"],
-	});
-	state.child = child;
+	const authorize = managedAuthorization(spec);
 	state.surfaces = createSurfaces(state);
 	const registrar = createRegistrar(state);
 	const contextual = Object.entries({ ...hostMethods(state), ...state.surfaces.methods }).map(([method, handler]) => [
 		method,
-		async (params, signal) => {
-			if (needsCtx(method, params)) await state.whenCtx();
+		(params, signal) => {
+			if (needsCtx(method, params) && !state.ctx && !state.commandCtx) {
+				return state.whenCtx(signal).then(() => {
+					if (signal.aborted) throw rpcError(CANCELLED, "Context request cancelled");
+					return handler(params, signal);
+				});
+			}
 			return handler(params, signal);
 		},
 	]);
 	const handlers = { ...Object.fromEntries(contextual), ...registrar.methods };
-	state.peer = createPeer({ write: (text) => child.stdin.write(text), handlers, log: state.log });
-	readLines(child.stdout, state.peer.receive);
-	readLines(child.stderr, state.log);
-	child.stdin.on("error", (error) => state.log(`stdin: ${error.message}`));
+	const child = spawn(spec.command, spec.args ?? [], {
+		env: childEnvironment(spec, Boolean(authorize)),
+		stdio: ["pipe", "pipe", "pipe"],
+	});
+	state.child = child;
+	const fail = (error) => terminateChild(state, error);
+	let writesPending = 0;
+	state.peer = createPeer({
+		write(text, bytes) {
+			if (!child.stdin || child.stdin.destroyed || child.stdin.writableEnded) throw new Error("Native RPC stdin is closed");
+			if (writesPending >= STDIN_BACKLOG_MESSAGES || child.stdin.writableLength + bytes > STDIN_BACKLOG_BYTES) {
+				throw new Error("Native RPC stdin backlog limit exceeded");
+			}
+			writesPending++;
+			child.stdin.write(text, () => { writesPending--; });
+		},
+		handlers,
+		log: state.log,
+		authorize,
+		timeoutFor: authorize ? (method, params) => (
+			method === "event" && params?.name === "session_shutdown" ? SHUTDOWN_MS : MANAGED_TIMEOUTS.get(method)
+		) : undefined,
+		onTransportFailure: fail,
+	});
 	child.on("error", (error) => {
-		state.peer.close(new Error(`Failed to start native extension ${spec.command}: ${error.message}`));
+		const action = state.loaded ? `Native extension ${state.path}` : `Failed to start native extension ${spec.command}`;
+		fail(new Error(`${action}: ${error.message}`));
 	});
-	child.on("exit", (code, signal) => onExit(state, code, signal));
+	child.on("exit", (code, signal) => {
+		const reason = signal ? `signal ${signal}` : `code ${code}`;
+		finishChild(state, new Error(`Native extension ${state.path} exited with ${reason}`));
+	});
+	child.stdin?.on("error", (error) => fail(new Error(`Native RPC stdin: ${error.message}`)));
+	child.stdout?.on("error", (error) => fail(new Error(`Native RPC stdout: ${error.message}`)));
+	child.stderr?.on("error", (error) => state.log(`stderr: ${error.message}`));
+	if (child.stdout) readLines(child.stdout, state.peer.receive, {
+		maxBytes: RPC_LINE_BYTES,
+		onOverflow() {
+			fail(new Error(`Native RPC stdout line exceeds ${RPC_LINE_BYTES} bytes`));
+			return false;
+		},
+	});
+	if (child.stderr) readLines(child.stderr, state.log, {
+		maxBytes: STDERR_LINE_BYTES,
+		onOverflow: () => state.log(`stderr line exceeds ${STDERR_LINE_BYTES} bytes`),
+	});
 
-	let init;
 	try {
-		init = await state.peer.request("initialize", initializeParams(state), { timeout: INITIALIZE_MS });
-	} catch (error) {
-		child.kill();
-		throw error;
-	}
-	if (init?.protocolVersion !== PROTOCOL_VERSION) {
-		child.kill();
-		throw new Error(`native extension speaks protocol ${init?.protocolVersion}; pi speaks 1..${PROTOCOL_VERSION}`);
-	}
-	registrar.apply(init);
-	pi.on("session_start", (event, ctx) => {
-		state.capture(ctx);
-		return state.events.has("session_start") ? registrar.forward("session_start", event, ctx) : undefined;
-	});
-	pi.on("session_shutdown", async (event, ctx) => {
-		let result;
-		try {
-			if (state.events.has("session_shutdown")) result = await registrar.forward("session_shutdown", event, ctx);
-		} finally {
-			await stop(state);
+		await once(child, "spawn");
+		const init = await state.peer.request("initialize", initializeParams(state), { timeout: INITIALIZE_MS });
+		if (init?.protocolVersion !== PROTOCOL_VERSION) {
+			throw new Error(`native extension speaks protocol ${init?.protocolVersion}; pi speaks 1..${PROTOCOL_VERSION}`);
 		}
-		return result;
-	});
-	state.loaded = true;
-	state.peer.notify("initialized");
+		registrar.apply(init);
+		pi.on("session_start", (event, ctx) => {
+			state.capture(ctx);
+			return state.events.has("session_start") ? registrar.forward("session_start", event, ctx) : undefined;
+		});
+		pi.on("session_shutdown", async (event, ctx) => {
+			let result;
+			try {
+				if (state.events.has("session_shutdown")) result = await registrar.forward("session_shutdown", event, ctx);
+			} finally {
+				await stop(state);
+			}
+			return result;
+		});
+		state.peer.notify("initialized");
+		if (state.peer.closed) throw state.peer.closed;
+		state.loaded = true;
+	} catch (error) {
+		const reason = state.peer.closed ?? error;
+		fail(reason);
+		throw reason;
+	}
 }
 

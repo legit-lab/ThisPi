@@ -1,5 +1,5 @@
-//! Dynamic model catalogs: the pi-rust.com overlay of bundled providers, account model lists, Radius
-//! gateway catalogs, llama.cpp, the `models-store.json` offline cache, and `pi update --models`.
+//! Dynamic model catalogs: optional remote overlays, account model lists, Radius gateway catalogs,
+//! llama.cpp, the `models-store.json` offline cache, and `pi update --models`.
 
 pub mod personalized;
 pub mod radius;
@@ -24,7 +24,7 @@ pub use refresh::{
     CatalogPublisher, CatalogRefresher, DynamicCatalog, Persist, RefreshContext, RefreshCredentials, RefreshOptions,
     RefreshResult, ResolverCredentials,
 };
-pub use remote::{DEFAULT_CATALOG_BASE_URL, REMOTE_CATALOG_REFRESH_INTERVAL_MS, RemoteCatalogOverlay, merge_models};
+pub use remote::{REMOTE_CATALOG_REFRESH_INTERVAL_MS, RemoteCatalogOverlay, merge_models};
 pub use store::{FileModelsStore, InMemoryModelsStore, ModelsStore, ModelsStoreEntry, models_store_path};
 pub use update::{
     CatalogConfig, MODEL_REFRESH_TIMEOUT, builtin_catalogs, refresh_model_catalogs, refresh_with_timeout,

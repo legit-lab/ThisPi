@@ -3,10 +3,12 @@
 
 use std::time::Duration;
 
-use pi_js::{HostValue, JsError};
+use super::values::{HostError as JsError, HostValue};
 use serde_json::{Value, json};
 
-use super::component::{ComponentFactory, ComponentKind, CustomRequest};
+#[cfg(feature = "compatibility")]
+use super::component::CustomRequest;
+use super::component::{ComponentFactory, ComponentKind};
 use super::ops::{Args, error};
 use super::runner::ExtensionRunner;
 use crate::agent_session::lock;
@@ -213,6 +215,7 @@ pub(crate) fn sync(runner: &ExtensionRunner, name: &str, args: &Args) -> Result<
 
 /// `ctx.ui.custom(factory, options)`: resolves with the value passed to `done`, and rejects
 /// when the factory throws.
+#[cfg(feature = "compatibility")]
 pub(crate) async fn custom(runner: &ExtensionRunner, target: u64, id: u64, options: Value) -> Result<Value, JsError> {
     let (sender, done) = tokio::sync::oneshot::channel();
     lock(&runner.custom_done).insert(id, sender);
@@ -230,6 +233,7 @@ pub(crate) async fn custom(runner: &ExtensionRunner, target: u64, id: u64, optio
 }
 
 /// The `blocked` option of `ctx.ui.custom()`: `{ kind, message }` with a known kind.
+#[cfg(feature = "compatibility")]
 fn blocked_status(value: &Value) -> Option<(pi_tui::program_status::BlockedKind, String)> {
     let kind = blocked_kind(&value["kind"])?;
     Some((kind, value["message"].as_str().unwrap_or_default().to_string()))
@@ -247,7 +251,7 @@ fn blocked_kind(value: &Value) -> Option<pi_tui::program_status::BlockedKind> {
 }
 
 /// Every keybinding id with its effective keys, for the JavaScript `KeybindingsManager`.
-fn keybindings() -> Value {
+pub(super) fn keybindings() -> Value {
     let installed = pi_tui::get_keybindings();
     let definitions: serde_json::Map<String, Value> = crate::keybindings::keybindings()
         .iter()
@@ -297,6 +301,7 @@ fn autocomplete_apply(args: &Args) -> Result<Value, JsError> {
 }
 
 /// `getSuggestions` of the built-in provider under extension providers.
+#[cfg(feature = "compatibility")]
 pub(crate) async fn autocomplete_base(runner: &ExtensionRunner, args: &Args) -> Result<Value, JsError> {
     let lines: Vec<String> = serde_json::from_value(args.json(1)).map_err(error)?;
     let line = args.u64(2) as usize;

@@ -15,6 +15,9 @@ use crate::settings::QuietStartup;
 use crate::settings::schema::{FullscreenExitOutput, TuiMode};
 use crate::theme::{ThemeColor, load_resource_themes, set_registered_themes, theme};
 
+#[path = "package_changelog.rs"]
+mod package_changelog;
+
 pub(super) const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 impl InteractiveMode {
@@ -151,11 +154,12 @@ impl InteractiveMode {
         let show_logo = supports_pi_logo();
         let with_logo = move |hints: String| {
             let version = theme().fg(ThemeColor::Dim, &format!("v{VERSION}"));
+            let title = pi_wordmark();
             if !show_logo {
-                return format!("{} {version}\n{hints}", pi_wordmark());
+                return format!("{title} {version}\n{hints}");
             }
             let [top, bottom] = pi_logo_lines();
-            format!("{top} {version}\n{bottom} {hints}")
+            format!("{top} {title} {version}\n{bottom} {hints}")
         };
         let collapsed = {
             move || {
@@ -208,24 +212,47 @@ impl InteractiveMode {
             }
             state.changelog_markdown.clone()
         };
-        let Some(markdown) = markdown else { return };
+        let updates = package_changelog::startup_updates(&self.session());
+        if markdown.is_none() && updates.is_empty() {
+            return;
+        }
         if !self.ui.chat.borrow().children.is_empty() {
             self.add_spacer();
         }
         self.add_to_chat(component(DynamicBorder::new()));
-        if self.settings().collapse_changelog() {
-            let notice =
-                condensed_changelog_notice(&markdown, VERSION).replace("/changelog", &theme().bold("/changelog"));
-            self.add_to_chat(component(Text::new(&notice, 1, 0)));
-        } else {
-            self.add_text(|| theme().bold(&theme().fg(ThemeColor::Accent, "What's New")), 1, 0);
-            self.add_spacer();
-            let options = self.render_options();
-            let view = pi_tui::Markdown::new(markdown.trim(), 1, 0, options.markdown_theme, None, Default::default());
-            self.add_to_chat(component(view));
-            self.add_spacer();
+        let collapsed = self.settings().collapse_changelog();
+        if let Some(markdown) = &markdown {
+            if collapsed {
+                let notice =
+                    condensed_changelog_notice(markdown, VERSION).replace("/changelog", &theme().bold("/changelog"));
+                self.add_to_chat(component(Text::new(&notice, 1, 0)));
+            } else {
+                self.show_startup_changelog("What's New", markdown.trim());
+            }
+        }
+        if !updates.is_empty() {
+            if markdown.is_some() {
+                self.add_spacer();
+            }
+            if collapsed {
+                let notices = updates.iter().map(|update| format!("Updated {} to v{}.", update.name, update.version));
+                let notices = notices.collect::<Vec<_>>().join("\n");
+                self.add_to_chat(component(Text::new(&notices, 1, 0)));
+            } else {
+                let sections = updates.iter().map(|update| update.markdown.as_str());
+                self.show_startup_changelog("Extension Updates", &sections.collect::<Vec<_>>().join("\n\n"));
+            }
         }
         self.add_to_chat(component(DynamicBorder::new()));
+    }
+
+    fn show_startup_changelog(&self, title: &'static str, markdown: &str) {
+        self.add_text(move || theme().bold(&theme().fg(ThemeColor::Accent, title)), 1, 0);
+        self.add_spacer();
+        let options = self.render_options();
+        let view = pi_tui::Markdown::new(markdown, 1, 0, options.markdown_theme, None, Default::default());
+        self.add_to_chat(component(view));
+        self.add_spacer();
     }
 
     /// Startup diagnostics, models.json errors, model fallback, and crash notices.
@@ -398,7 +425,11 @@ impl InteractiveMode {
 }
 
 fn onboarding_line() -> String {
-    theme().fg(ThemeColor::Dim, "Pi can explain its own features and look up its docs. Ask it how to use or extend Pi.")
+    let name = crate::resources::brand::app_title();
+    theme().fg(
+        ThemeColor::Dim,
+        &format!("{name} can explain its features and look up its docs. Ask it how to use or extend {name}."),
+    )
 }
 
 fn expanded_instructions() -> String {

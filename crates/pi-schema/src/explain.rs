@@ -1,12 +1,13 @@
 //! Errors of a failed value, as pi-schema explains them (upstream `explain.ts`): a walk over the
 //! schema that reports each failing keyword at the value it failed on, with a JSON Pointer path.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde_json::{Map, Value};
 
-use super::check::{BoundCheck, Checker, js_number, json_equal, matches_type};
+use super::check::{BoundCheck, Checker, Reference, is_multiple, js_number, json_equal, matches_type};
 use super::formats::test_format;
+use super::resolver::address;
 
 /// One failure of a value: where it is (a JSON Pointer, `""` for the value itself), the failing
 /// keyword and a message.
@@ -29,11 +30,12 @@ pub(crate) struct Explainer<'a> {
     /// value address: a recursive union explains each branch, and every branch would explain the
     /// same children again, exponentially in the depth.
     memo: HashMap<(usize, usize), (String, Vec<ValidationError>)>,
+    active: HashSet<(usize, usize)>,
 }
 
 impl<'a> Explainer<'a> {
-    pub fn new(root: &'a Value) -> Self {
-        Self { checker: Checker::new(root).rejecting_unresolved_refs(), memo: HashMap::new() }
+    pub fn new(checker: Checker<'a>) -> Self {
+        Self { checker, memo: HashMap::new(), active: HashSet::new() }
     }
 
     /// The errors of `value` under `schema`, at least one (`value` failed the check).
@@ -50,8 +52,8 @@ impl<'a> Explainer<'a> {
         self.checker.is_valid(value, node)
     }
 
-    fn resolve(&self, reference: &str) -> Option<&'a Value> {
-        self.checker.resolve(reference)
+    fn resolve(&self, node: &Value, reference: &str) -> Option<&'a Value> {
+        self.checker.resolve(node, reference, Reference::Static)
     }
 
     fn walk(&mut self, node: &'a Value, value: &Value, path: &str, out: &mut Vec<ValidationError>) {
@@ -64,6 +66,7 @@ impl<'a> Explainer<'a> {
         if self.ok(node, value) {
             return;
         }
+        let start = out.len();
         if let Some(kind) = schema.get("type") {
             let kinds: Vec<&Value> = match kind {
                 Value::Array(kinds) => kinds.iter().collect(),
@@ -115,27 +118,66 @@ impl<'a> Explainer<'a> {
             }
         }
         if let Some(reference) = schema.get("$ref").and_then(Value::as_str) {
-            self.walk_ref(reference, value, path, out);
+            self.walk_ref(node, reference, value, path, out);
+        }
+        if out.len() == start
+            && (schema.contains_key("unevaluatedProperties") || schema.contains_key("unevaluatedItems"))
+        {
+            self.walk_unevaluated(node, value, path, out);
+        }
+        if out.len() == start && schema.get("$dynamicRef").is_some_and(Value::is_string) {
+            out.push(error(path, "$dynamicRef", "does not match the dynamically referenced schema".into()));
         }
     }
 
-    fn walk_ref(&mut self, reference: &str, value: &Value, path: &str, out: &mut Vec<ValidationError>) {
-        let Some(target) = self.resolve(reference) else {
+    fn walk_ref(&mut self, node: &Value, reference: &str, value: &Value, path: &str, out: &mut Vec<ValidationError>) {
+        let Some(target) = self.resolve(node, reference) else {
             return out.push(error(path, "$ref", format!("unresolved reference {reference}")));
         };
-        if !target.is_object() || !(value.is_object() || value.is_array()) {
-            return self.walk(target, value, path, out);
-        }
-        let key = (std::ptr::from_ref(target).addr(), std::ptr::from_ref(value).addr());
-        if let Some((known_path, errors)) = self.memo.get(&key)
+        let key = (address(target), address(value));
+        let cacheable = target.is_object() && (value.is_object() || value.is_array());
+        if cacheable
+            && let Some((known_path, errors)) = self.memo.get(&key)
             && known_path == path
         {
             return out.extend(errors.iter().cloned());
         }
+        if !self.active.insert(key) {
+            return;
+        }
         let mut errors = Vec::new();
         self.walk(target, value, path, &mut errors);
-        out.extend(errors.iter().cloned());
-        self.memo.insert(key, (path.to_string(), errors));
+        self.active.remove(&key);
+        if cacheable {
+            out.extend(errors.iter().cloned());
+            self.memo.insert(key, (path.to_string(), errors));
+        } else {
+            out.extend(errors);
+        }
+    }
+
+    fn walk_unevaluated(&mut self, node: &'a Value, value: &Value, path: &str, out: &mut Vec<ValidationError>) {
+        let Some(evaluated) = self.checker.evaluated(value, node) else { return };
+        if let (Some(rule), Some(object)) = (node.get("unevaluatedProperties"), value.as_object()) {
+            for (_, (key, item)) in object.iter().enumerate().filter(|(index, _)| !evaluated.has(*index)) {
+                let path = pointer(path, key);
+                if rule == &Value::Bool(false) {
+                    out.push(error(&path, "unevaluatedProperties", "unknown field".into()));
+                } else {
+                    self.walk(rule, item, &path, out);
+                }
+            }
+        }
+        if let (Some(rule), Some(items)) = (node.get("unevaluatedItems"), value.as_array()) {
+            for (index, item) in items.iter().enumerate().filter(|(index, _)| !evaluated.has(*index)) {
+                let path = format!("{path}/{index}");
+                if rule == &Value::Bool(false) {
+                    out.push(error(&path, "unevaluatedItems", "unexpected item".into()));
+                } else {
+                    self.walk(rule, item, &path, out);
+                }
+            }
+        }
     }
 
     fn walk_object(
@@ -308,7 +350,7 @@ impl<'a> Explainer<'a> {
     /// A branch, or the schema its `$ref` names.
     fn target(&self, branch: &'a Value) -> Option<&'a Value> {
         match branch.get("$ref").and_then(Value::as_str) {
-            Some(reference) => self.resolve(reference),
+            Some(reference) => self.resolve(branch, reference),
             None => Some(branch),
         }
     }
@@ -381,11 +423,6 @@ fn walk_number(schema: &Map<String, Value>, number: f64, path: &str, out: &mut V
 }
 
 /// Whether `value` is a multiple of `divisor`, with the tolerance of the check.
-fn is_multiple(value: f64, divisor: f64) -> bool {
-    let quotient = value / divisor;
-    divisor == 0.0 || (quotient - quotient.round()).abs() <= 1e-10
-}
-
 fn contains_message(min: f64, max: f64) -> String {
     let noun = |count: f64| if count == 1.0 { "item" } else { "items" };
     if max == f64::INFINITY {

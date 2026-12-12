@@ -1,14 +1,21 @@
 //! Getters that return a stored object itself, as upstream `getEnabledModels` does: a change made
 //! through it writes back to the layer the object lives in, until a setter or load replaces it.
 
+#[cfg(feature = "compatibility")]
 use serde_json::{Map, Value, json};
 
-use super::deferred::{layer, retype, sdk, slot};
+#[cfg(feature = "compatibility")]
+use super::deferred::{layer, retype};
+use super::deferred::{sdk, slot};
+#[cfg(feature = "compatibility")]
 use super::js::{defined, is_object_like, js_string, normalize, object};
-use super::manager::{SettingsManager, State};
+#[cfg(feature = "compatibility")]
+use super::manager::SettingsManager;
+use super::manager::State;
 use super::storage::SettingsScope;
 
 /// The merged path a getter returns as is, if it does.
+#[cfg(feature = "compatibility")]
 pub(super) fn live_path(name: &str, args: &[Value]) -> Option<Vec<String>> {
     let path: &[&str] = match name {
         "getExtensionChangelogVersion" => {
@@ -56,6 +63,7 @@ pub(super) fn live_path(name: &str, args: &[Value]) -> Option<Vec<String>> {
 
 /// Where the merged object at `path` lives: a layer, or (`None`) only in the merged settings.
 /// It folds the layers as `deepMergeObjects` does: two objects merge into a new one.
+#[cfg(feature = "compatibility")]
 fn origin(state: &State, path: &[String]) -> Option<SettingsScope> {
     let sdk = state.sdk.as_ref()?;
     let layers = [(Some(SettingsScope::Global), &state.global), (Some(SettingsScope::Project), &state.project)];
@@ -91,6 +99,7 @@ fn key(path: &[String]) -> String {
 }
 
 /// What must stay the same for an alias to still reach its object.
+#[cfg(feature = "compatibility")]
 fn mark(state: &State, scope: Option<SettingsScope>, path: &[String]) -> Value {
     let Some(sdk) = state.sdk.as_ref() else { return Value::Null };
     let Some(scope) = scope else { return json!([sdk.merged_epoch]) };
@@ -101,6 +110,7 @@ fn mark(state: &State, scope: Option<SettingsScope>, path: &[String]) -> Value {
 }
 
 /// The alias token of `path`, when the merged value there is an object.
+#[cfg(feature = "compatibility")]
 pub(super) fn token(state: &State, path: &[String]) -> Option<Value> {
     let merged = &state.sdk.as_ref()?.merged;
     let (first, rest) = path.split_first()?;
@@ -118,6 +128,7 @@ pub(super) fn replaced(state: &mut State, scope: SettingsScope, path: &[&str]) {
     *sdk(state).generations.entry((slot(scope), key(&path))).or_default() += 1;
 }
 
+#[cfg(feature = "compatibility")]
 fn set_path(map: &mut Map<String, Value>, path: &[String], value: Value) {
     let Some((last, parents)) = path.split_last() else { return };
     let mut current = map;
@@ -130,6 +141,7 @@ fn set_path(map: &mut Map<String, Value>, path: &[String], value: Value) {
     current.insert(last.clone(), value);
 }
 
+#[cfg(feature = "compatibility")]
 impl SettingsManager {
     /// A change made through an alias: the new value of its object, written where it lives
     /// without marking the field or saving, as an in-place change upstream is.

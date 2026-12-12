@@ -1,7 +1,7 @@
 //! Signed marketplace index: download `index.json` and `index.json.sig`, verify the Ed25519
 //! signature over the exact bytes, then check the schema, protocol, and pi version.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use anyhow::{Context, anyhow, bail};
 use base64::Engine as _;
@@ -18,13 +18,18 @@ pub const MARKETPLACE_TARGETS: [&str; 5] = [
 ];
 pub(crate) const MAX_INDEX_BYTES: u64 = 4 * 1024 * 1024;
 pub(crate) const MAX_SIGNATURE_BYTES: u64 = 1024;
+pub(crate) const MAX_ASSET_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_NAME_LEN: usize = 64;
+const MAX_REDIRECTS: usize = 10;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct BinaryAsset {
     pub url: String,
     pub sha256: String,
     pub size: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub executable_sha256: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -35,6 +40,8 @@ pub struct MarketplaceEntry {
     pub display_name: String,
     #[serde(default)]
     pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publisher: Option<String>,
     pub version: String,
     pub binary: String,
     #[serde(default)]
@@ -43,6 +50,9 @@ pub struct MarketplaceEntry {
     pub tags: Vec<String>,
     #[serde(default)]
     pub platforms: Vec<String>,
+    /// Omit for legacy entries; an empty set still enables managed restrictions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permissions: Option<BTreeSet<String>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,6 +66,9 @@ pub struct MarketplaceIndex {
     /// Binary name, then target, then the release asset.
     pub binaries: BTreeMap<String, BTreeMap<String, BinaryAsset>>,
     pub extensions: Vec<MarketplaceEntry>,
+    /// Registry-wide release tags in the publisher's display order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub release_history: Vec<String>,
     /// URL of `index.json`; relative binary URLs resolve against it.
     #[serde(skip)]
     pub url: String,
@@ -70,16 +83,32 @@ impl MarketplaceIndex {
         self.binaries.get(&entry.binary)?.get(target)
     }
 
-    /// Absolute `http` or `https` URL of an asset.
+    /// Absolute HTTPS or loopback HTTP URL of an asset.
     pub fn asset_url(&self, asset: &BinaryAsset) -> anyhow::Result<url::Url> {
         let base =
             url::Url::parse(&self.url).with_context(|| format!("Marketplace index URL {} is not valid", self.url))?;
-        let url = base.join(&asset.url).with_context(|| format!("Binary URL {} is not valid", asset.url))?;
-        if !matches!(url.scheme(), "http" | "https") {
-            bail!("Binary URL {url} must use http or https");
+        let url = base.join(&asset.url).context("Marketplace binary URL is invalid")?;
+        validate_download_url(&url).context("Invalid marketplace binary URL")?;
+        if base.scheme() == "https" && url.scheme() != "https" {
+            bail!("Marketplace assets for an HTTPS index must use HTTPS");
         }
         Ok(url)
     }
+}
+
+pub(crate) fn validate_download_url(url: &url::Url) -> anyhow::Result<()> {
+    if !url.username().is_empty() || url.password().is_some() {
+        bail!("Marketplace URLs must not contain credentials");
+    }
+    let loopback = match url.host() {
+        Some(url::Host::Ipv4(address)) => address.is_loopback(),
+        Some(url::Host::Ipv6(address)) => address.is_loopback(),
+        _ => false,
+    };
+    if url.host().is_none() || !(url.scheme() == "https" || (url.scheme() == "http" && loopback)) {
+        bail!("Marketplace URLs must use HTTPS or HTTP with a loopback IP address");
+    }
+    Ok(())
 }
 
 /// The marketplace target of this machine, or `None` when no release binary exists for it.
@@ -133,8 +162,15 @@ pub(crate) fn validate_target(target: &str) -> anyhow::Result<()> {
 }
 
 pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
-    let digest = ring::digest::digest(&ring::digest::SHA256, bytes);
+    digest_hex(ring::digest::digest(&ring::digest::SHA256, bytes))
+}
+
+pub(crate) fn digest_hex(digest: ring::digest::Digest) -> String {
     digest.as_ref().iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+pub(crate) fn is_sha256(hash: &str) -> bool {
+    hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 /// Verify the base64 signature in `index.json.sig` against the exact index bytes.
@@ -178,12 +214,24 @@ pub(crate) fn parse_index(body: &[u8], url: &str, expected_tag: Option<&str>) ->
     if let Some(expected) = expected_tag.filter(|expected| *expected != index.tag) {
         bail!("Marketplace index has tag {}, but tag {expected} was requested", index.tag);
     }
+    let mut releases = HashSet::new();
+    for tag in &index.release_history {
+        validate_tag(tag)?;
+        if !releases.insert(tag.as_str()) {
+            bail!("Marketplace release history lists tag {tag} more than once");
+        }
+    }
     for (binary, targets) in &index.binaries {
         validate_name("binary", binary)?;
         for asset in targets.values() {
-            let hex = asset.sha256.len() == 64 && asset.sha256.chars().all(|c| c.is_ascii_hexdigit());
-            if !hex || asset.size == 0 {
+            if !is_sha256(&asset.sha256) || asset.size == 0 {
                 bail!("Marketplace binary {binary} has a sha256 or size that is not valid");
+            }
+            if asset.size > MAX_ASSET_BYTES {
+                bail!("Marketplace binary {binary} exceeds the {MAX_ASSET_BYTES}-byte download limit");
+            }
+            if asset.executable_sha256.as_deref().is_some_and(|hash| !is_sha256(hash)) {
+                bail!("Marketplace binary {binary} has an invalid executableSha256");
             }
         }
     }
@@ -191,6 +239,15 @@ pub(crate) fn parse_index(body: &[u8], url: &str, expected_tag: Option<&str>) ->
     for entry in &index.extensions {
         validate_name("extension", &entry.name)?;
         validate_name("binary", &entry.binary)?;
+        if let Some(permissions) = &entry.permissions {
+            super::plugin_manifest::validate_id(&entry.name)?;
+            super::plugin_manifest::validate_permissions(permissions)?;
+            for target in &entry.platforms {
+                if index.asset(entry, target).and_then(|asset| asset.executable_sha256.as_ref()).is_none() {
+                    bail!("Managed marketplace entry {} requires executableSha256 for {target}", entry.name);
+                }
+            }
+        }
         if !names.insert(entry.name.as_str()) {
             bail!("Marketplace index lists extension {} more than once", entry.name);
         }
@@ -200,12 +257,31 @@ pub(crate) fn parse_index(body: &[u8], url: &str, expected_tag: Option<&str>) ->
 
 /// GET `url` into memory, and stop when the body exceeds `limit` bytes.
 pub(crate) async fn download_limited(http: &reqwest::Client, url: &str, limit: u64) -> anyhow::Result<Vec<u8>> {
-    let mut response = http
-        .get(url)
-        .header(reqwest::header::USER_AGENT, crate::platform::pi_user_agent(crate::platform::VERSION))
-        .send()
-        .await
-        .with_context(|| format!("Could not download {url}"))?;
+    let mut current = url::Url::parse(url).context("Marketplace download URL is invalid")?;
+    let mut redirects = 0;
+    let mut response = loop {
+        validate_download_url(&current)?;
+        let response = http
+            .get(current.as_str())
+            .header(reqwest::header::USER_AGENT, crate::platform::pi_user_agent(crate::platform::VERSION))
+            .send()
+            .await
+            .with_context(|| format!("Could not download {url}"))?;
+        validate_download_url(response.url())?;
+        let location = response.headers().get(reqwest::header::LOCATION);
+        let Some(location) = location.filter(|_| matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308))
+        else {
+            break response;
+        };
+        if redirects == MAX_REDIRECTS {
+            bail!("Too many redirects downloading {url}");
+        }
+        current = response.url().join(location.to_str()?).context("Marketplace download redirect URL is invalid")?;
+        if response.url().scheme() == "https" && current.scheme() != "https" {
+            bail!("Marketplace download redirect must stay on HTTPS");
+        }
+        redirects += 1;
+    };
     if !response.status().is_success() {
         bail!("Could not download {url}: HTTP {}", response.status().as_u16());
     }

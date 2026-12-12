@@ -61,7 +61,7 @@ impl FileSettingsStorage {
 fn node_error(error: &std::io::Error, syscall: &str, path: &Path) -> String {
     let path = path.display().to_string();
     let path = (error.kind() != std::io::ErrorKind::IsADirectory).then_some(path.as_str());
-    pi_js::JsError::from_io(error, if path.is_some() { syscall } else { "read" }, path).message
+    crate::extensions::values::io_message(error, if path.is_some() { syscall } else { "read" }, path)
 }
 
 /// Upstream's lock: 10 tries 20 ms apart, then proper-lockfile's `ELOCKED` message.

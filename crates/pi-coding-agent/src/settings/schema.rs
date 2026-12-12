@@ -35,6 +35,79 @@ pub struct CompactionSettings {
     pub model_overrides: Option<BTreeMap<String, CompactionModelOverride>>,
 }
 
+/// Thinking level policy for `builtin:compactv2` summary requests.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CompactV2Thinking {
+    Off,
+    Minimal,
+    #[default]
+    Low,
+    Medium,
+    High,
+    Xhigh,
+    Inherit,
+}
+
+impl CompactV2Thinking {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Minimal => "minimal",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Xhigh => "xhigh",
+            Self::Inherit => "inherit",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "off" | "none" => Some(Self::Off),
+            "minimal" => Some(Self::Minimal),
+            "low" => Some(Self::Low),
+            "medium" | "med" => Some(Self::Medium),
+            "high" => Some(Self::High),
+            "xhigh" | "extra-high" | "extra_high" => Some(Self::Xhigh),
+            "inherit" | "session" => Some(Self::Inherit),
+            _ => None,
+        }
+    }
+
+    pub fn resolve(self, session_level: pi_ai::ThinkingLevel) -> pi_ai::ThinkingLevel {
+        match self {
+            Self::Off => pi_ai::ThinkingLevel::Off,
+            Self::Minimal => pi_ai::ThinkingLevel::Minimal,
+            Self::Low => pi_ai::ThinkingLevel::Low,
+            Self::Medium => pi_ai::ThinkingLevel::Medium,
+            Self::High => pi_ai::ThinkingLevel::High,
+            Self::Xhigh => pi_ai::ThinkingLevel::Xhigh,
+            Self::Inherit => session_level,
+        }
+    }
+}
+
+/// `compactV2`: settings for the `builtin:compactv2` cache-preserving compaction engine.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompactV2Settings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<CompactV2Thinking>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_recent_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reserve_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub precompute_lead_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BranchSummarySettings {
@@ -407,20 +480,23 @@ pub enum FullscreenScrollbar {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ExtensionRuntime {
-    #[default]
+    #[cfg_attr(feature = "compatibility", default)]
     QuickJs,
     Node,
     Auto,
+    #[cfg_attr(not(feature = "compatibility"), default)]
+    Native,
 }
 
 impl ExtensionRuntime {
-    pub const NAMES: &[&str] = &["quickjs", "node", "auto"];
+    pub const NAMES: &[&str] = &["native", "quickjs", "node", "auto"];
 
     pub fn parse(text: &str) -> Option<Self> {
         match text.trim().to_ascii_lowercase().as_str() {
             "quickjs" => Some(Self::QuickJs),
             "node" => Some(Self::Node),
             "auto" => Some(Self::Auto),
+            "native" => Some(Self::Native),
             _ => None,
         }
     }
@@ -430,6 +506,7 @@ impl ExtensionRuntime {
             Self::QuickJs => "quickjs",
             Self::Node => "node",
             Self::Auto => "auto",
+            Self::Native => "native",
         }
     }
 }
@@ -476,6 +553,8 @@ pub struct Settings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compaction: Option<CompactionSettings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compact_v2: Option<CompactV2Settings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch_summary: Option<BranchSummarySettings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry: Option<RetrySettings>,
@@ -497,6 +576,9 @@ pub struct Settings {
     pub shell_command_prefix: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub npm_command: Option<Vec<String>>,
+    /// User-specified self-update command as an argument vector, read from global settings only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub self_update_command: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub collapse_changelog: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -611,6 +693,7 @@ pub const PI_SETTINGS_KEYS: &[&str] = &[
     "followUpMode",
     "theme",
     "compaction",
+    "compactV2",
     "branchSummary",
     "retry",
     "hideThinkingBlock",
@@ -621,6 +704,7 @@ pub const PI_SETTINGS_KEYS: &[&str] = &[
     "defaultProjectTrust",
     "shellCommandPrefix",
     "npmCommand",
+    "selfUpdateCommand",
     "collapseChangelog",
     "enableInstallTelemetry",
     "providerIdentity",

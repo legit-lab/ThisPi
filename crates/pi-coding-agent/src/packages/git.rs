@@ -53,6 +53,9 @@ impl PackageManager {
     }
 
     async fn install_git_dependencies(&self, dir: &Path) -> anyhow::Result<()> {
+        if !cfg!(feature = "compatibility") {
+            return Ok(());
+        }
         let manager = self.package_manager_name()?;
         self.run_npm(git_dependency_install_args(&manager), Some(dir)).await
     }

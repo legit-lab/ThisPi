@@ -72,8 +72,9 @@ impl PackageManager {
         if scope == SourceScope::Project {
             self.settings.set_project_packages(packages).map_err(anyhow::Error::msg)
         } else {
-            self.settings.set_packages(packages);
-            Ok(())
+            self.settings
+                .set_global_value_checked("packages", Some(serde_json::to_value(packages)?))
+                .map_err(anyhow::Error::msg)
         }
     }
 

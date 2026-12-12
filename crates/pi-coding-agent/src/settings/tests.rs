@@ -7,6 +7,17 @@ use serde_json::{Value, json};
 use super::schema::{CacheWarmingMode, ExtensionRuntime, TuiMode};
 use super::*;
 
+#[test]
+fn startup_diagnostics_keep_schema_warnings_apart() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("settings.json"), r#"{"tuiMode": "sideways"}"#).unwrap();
+    let settings = SettingsManager::create(root.path(), root.path(), SettingsOptions { project_trusted: false });
+    assert!(settings.drain_errors().is_empty(), "schema warnings are not storage errors");
+    let diagnostics = settings.drain_diagnostics();
+    assert_eq!(diagnostics.len(), 1);
+    assert!(diagnostics[0].message.contains("\"tuiMode\""), "{diagnostics:?}");
+}
+
 fn write(path: &Path, value: Value) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, serde_json::to_string_pretty(&value).unwrap()).unwrap();
@@ -46,9 +57,10 @@ impl Dirs {
 }
 
 #[test]
-fn extension_runtime_defaults_to_quickjs_and_project_wins() {
+fn extension_runtime_defaults_to_build_profile_and_project_wins() {
     let dirs = Dirs::new();
-    assert_eq!(dirs.manager(true).extension_runtime(), ExtensionRuntime::QuickJs);
+    let expected = if cfg!(feature = "compatibility") { ExtensionRuntime::QuickJs } else { ExtensionRuntime::Native };
+    assert_eq!(dirs.manager(true).extension_runtime(), expected);
     write(&dirs.global(), json!({"extensionRuntime": "node"}));
     assert_eq!(dirs.manager(true).extension_runtime(), ExtensionRuntime::Node);
     write(&dirs.project(), json!({"extensionRuntime": "auto"}));

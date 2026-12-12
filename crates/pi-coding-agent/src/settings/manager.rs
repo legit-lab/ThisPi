@@ -366,6 +366,13 @@ impl SettingsManager {
         let _ = self.write(SettingsScope::Global, key, None, |map| set_key(map, key, value.clone()));
     }
 
+    pub(crate) fn set_global_value_checked(&self, key: &str, value: Option<Value>) -> Result<(), String> {
+        if self.state().global_load_failed {
+            return Err("Global settings could not be read. Fix settings.json and retry.".into());
+        }
+        self.write(SettingsScope::Global, key, None, |map| set_key(map, key, value.clone()))
+    }
+
     /// Set (or remove) `key.nested` in global settings, keeping the other nested keys.
     pub fn set_global_nested(&self, key: &str, nested: &str, value: Option<Value>) {
         let _ = self.write(SettingsScope::Global, key, Some(nested), |map| {

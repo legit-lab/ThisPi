@@ -15,6 +15,8 @@ pub const DEFAULT_RADIUS_GATEWAY: &str = "https://radius.pi.dev";
 pub struct RadiusGatewayConfig {
     pub base_url: String,
     pub models: Vec<Map<String, Value>>,
+    pub decision: Vec<Map<String, Value>>,
+    pub images: Vec<Map<String, Value>>,
 }
 
 /// Adds `https://` when no http(s) scheme is present and drops trailing slashes.
@@ -28,24 +30,39 @@ pub fn normalize_radius_gateway_url(value: &str) -> String {
     with_scheme.trim_end_matches('/').to_string()
 }
 
-fn is_gateway_model(value: &Value) -> bool {
-    let Some(model) = value.as_object() else { return false };
-    let is = |key: &str, check: fn(&Value) -> bool| model.get(key).is_some_and(check);
-    is("id", Value::is_string)
-        && is("name", Value::is_string)
-        && is("reasoning", Value::is_boolean)
-        && is("input", Value::is_array)
-        && is("cost", Value::is_object)
-        && is("contextWindow", Value::is_number)
-        && is("maxTokens", Value::is_number)
+fn common_model(model: &Value) -> bool {
+    model["id"].is_string() && model["name"].is_string() && model["input"].is_array() && model["cost"].is_object()
 }
 
 fn sanitize_config(config: &Value) -> Option<RadiusGatewayConfig> {
     let config = config.as_object()?;
     let base_url = config.get("baseUrl")?.as_str()?.to_string();
     let models = config.get("models")?.as_array()?;
-    let models = models.iter().filter(|model| is_gateway_model(model)).filter_map(|model| model.as_object().cloned());
-    Some(RadiusGatewayConfig { base_url, models: models.collect() })
+    let optional = |key| config.get(key).and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    let models = models.iter().filter(|m| {
+        common_model(m) && m["reasoning"].is_boolean() && m["contextWindow"].is_number() && m["maxTokens"].is_number()
+    });
+    let decision = optional("decision").iter().filter(|m| common_model(m) && m["contextWindow"].is_number());
+    let images = optional("images").iter().filter(|m| {
+        common_model(m) && m["output"].as_array().is_some_and(|items| items.iter().any(|item| item == "image"))
+    });
+    Some(RadiusGatewayConfig {
+        base_url,
+        models: models.filter_map(Value::as_object).cloned().collect(),
+        decision: decision.filter_map(Value::as_object).cloned().collect(),
+        images: images
+            .filter_map(Value::as_object)
+            .cloned()
+            .map(|mut model| {
+                for key in ["input", "output"] {
+                    if let Some(items) = model.get_mut(key).and_then(Value::as_array_mut) {
+                        items.retain(|item| matches!(item.as_str(), Some("text" | "image")));
+                    }
+                }
+                model
+            })
+            .collect(),
+    })
 }
 
 /// The catalog a pre-models-store Radius login saved in the credential.
@@ -55,17 +72,30 @@ pub fn radius_credential_config(credential: &OAuthCredential) -> Option<RadiusGa
 
 /// Models of a gateway catalog with `api`, `provider`, and `baseUrl` filled in.
 pub fn radius_models_from_config(provider_id: &str, config: &RadiusGatewayConfig) -> Vec<Model> {
-    config
-        .models
-        .iter()
-        .filter_map(|model| {
-            let mut model = model.clone();
-            model.insert("api".into(), Value::String("pi-messages".into()));
-            model.insert("provider".into(), Value::String(provider_id.into()));
-            model.insert("baseUrl".into(), Value::String(config.base_url.clone()));
-            serde_json::from_value(Value::Object(model)).ok()
+    [
+        (&config.models, "pi-messages", None),
+        (&config.decision, "pi-decision", Some("classifier")),
+        (&config.images, "pi-image", Some("image")),
+    ]
+    .into_iter()
+    .flat_map(|(models, api, kind)| {
+        models.iter().filter_map(move |model| {
+            let mut raw = model.clone();
+            raw.insert("api".into(), api.into());
+            raw.insert("provider".into(), provider_id.into());
+            raw.insert("baseUrl".into(), config.base_url.as_str().into());
+            if let Some(kind) = kind {
+                raw.insert("type".into(), kind.into());
+                if let Some(cost) = raw.get_mut("cost").and_then(Value::as_object_mut) {
+                    for field in ["input", "output"] {
+                        cost.entry(field).or_insert(Value::from(0));
+                    }
+                }
+            }
+            serde_json::from_value(Value::Object(raw)).ok()
         })
-        .collect()
+    })
+    .collect()
 }
 
 /// Models from a credential's legacy catalog; empty when it has none.
@@ -151,5 +181,29 @@ mod tests {
         assert_eq!((models[0].api.as_str(), models[0].provider.as_str()), ("pi-messages", "radius"));
         assert_eq!(models[0].base_url, "https://gw/v1");
         assert!(radius_models("radius", None).is_empty());
+    }
+
+    #[test]
+    fn dynamic_catalog_preserves_classifier_and_image_types() {
+        let config = sanitize_config(&serde_json::json!({
+            "baseUrl": "https://gw.example/v1", "models": [],
+            "decision": [{"id":"classifier","name":"Classifier","input":["text"],"contextWindow":4096,"cost":{"input":1.5}}],
+            "images": [
+                {"id":"valid","name":"Image","input":["text","video"],"output":["image","video"],"cost":{}},
+                {"id":"invalid","name":"Invalid","input":["text"],"output":["text"],"cost":{}}
+            ]
+        }))
+        .unwrap();
+        let models = radius_models_from_config("radius-fork", &config);
+        assert_eq!(models.len(), 2);
+        assert_eq!((models[0].api.as_str(), models[0].model_type.as_deref()), ("pi-decision", Some("classifier")));
+        assert_eq!((models[1].api.as_str(), models[1].model_type.as_deref()), ("pi-image", Some("image")));
+        assert_eq!((models[0].cost.input, models[0].cost.output), (1.5, 0.0));
+        assert_eq!(models[1].cost, crate::types::ModelCost::default());
+        assert_eq!(models[1].input, ["text"]);
+        assert_eq!(models[1].output.as_ref().unwrap(), &["image"]);
+        assert!(
+            models.iter().all(|model| model.provider == "radius-fork" && model.base_url == "https://gw.example/v1")
+        );
     }
 }

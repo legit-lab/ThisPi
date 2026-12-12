@@ -8,6 +8,16 @@ use crate::settings::{InMemorySettingsStorage, SettingsStorage};
 const MANIFEST: &str = r#"{"name": "@x/tools", "pi": {"extensions": ["main.ts"], "native": [
     {"command": "bin/ext", "args": ["todo"]}, {"command": "bin/ext", "args": ["memo"]}]}}"#;
 
+fn write_native_fixture(package: &Path) {
+    write(&package.join("package.json"), MANIFEST);
+    #[cfg(not(feature = "compatibility"))]
+    {
+        let program = crate::packages::manifest::native_program(package, "bin/ext");
+        std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+        std::fs::write(program, b"\x7fELF\x02\x01\x01 fixture").unwrap();
+    }
+}
+
 fn memory_settings(global: serde_json::Value) -> Arc<SettingsManager> {
     let storage = InMemorySettingsStorage::default();
     let text = global.to_string();
@@ -19,7 +29,7 @@ fn memory_settings(global: serde_json::Value) -> Arc<SettingsManager> {
 fn cli_native_entries_keep_their_package_root() {
     let fixture = Fixture::new();
     let package = fixture.cwd.join("pkg");
-    write(&package.join("package.json"), MANIFEST);
+    write_native_fixture(&package);
     let mut options = ResourceLoaderOptions::new(&fixture.cwd, &fixture.agent_dir);
     options.extension_sources = vec!["./pkg".into()];
     options.no_extensions = true;
@@ -37,7 +47,7 @@ fn cli_native_entries_keep_their_package_root() {
 async fn native_entries_resolve_toggle_and_load_with_their_package() {
     let fixture = Fixture::new();
     let pkg = fixture.root().join("pkg");
-    write(&pkg.join("package.json"), MANIFEST);
+    write_native_fixture(&pkg);
     write(&pkg.join("main.ts"), "export default () => {};");
     fixture.set_global(json!({"packages": ["../pkg"]}));
     let resolved = fixture.manager(MockRunner::failing()).resolve_package_resources(None).await.unwrap();

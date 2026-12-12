@@ -1,5 +1,4 @@
-//! GitHub releases of pi-rust: the latest release, the archive for this build's target, and
-//! its `SHA256SUMS` entry.
+//! ThisPi GitHub releases, target archives, and `SHA256SUMS`.
 
 use std::fmt;
 
@@ -8,7 +7,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::platform::http::{FetchRetryOptions, VERSION, fetch_with_retry, format_network_error, pi_user_agent};
 
-pub const GITHUB_REPO: &str = "yannelli/pi-rust";
+pub const NO_RELEASE_REPOSITORY: &str = "No ThisPi release repository is configured. Set THISPI_RELEASE_REPO to the repository that publishes ThisPi releases or reinstall from source.";
 pub const GITHUB_API_URL: &str = "https://api.github.com";
 pub const CHECKSUMS_ASSET: &str = "SHA256SUMS";
 
@@ -157,11 +156,39 @@ pub fn github_api_url() -> String {
     custom.map(|url| url.trim_end_matches('/').to_string()).unwrap_or_else(|| GITHUB_API_URL.into())
 }
 
+/// The configured distribution repository. Local builds can run without a release channel.
+pub fn release_repository() -> Option<String> {
+    pi_ai::env::process_env_value("THISPI_RELEASE_REPO")
+        .or_else(|| option_env!("THISPI_RELEASE_REPO").map(str::to_owned))
+        .filter(|repo| valid_release_repository(repo))
+}
+
+fn valid_release_repository(repo: &str) -> bool {
+    repo.split_once('/').is_some_and(|(owner, name)| {
+        [owner, name].into_iter().all(|part| {
+            !part.is_empty()
+                && !matches!(part, "." | "..")
+                && part.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+        })
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn release_repository_requires_exactly_two_github_path_components() {
+    assert!(valid_release_repository("owner/ThisPi"));
+    for invalid in
+        ["owner", "owner/", "owner/../ThisPi", "owner/..", "owner/ThisPi?query", "https://github.com/owner/ThisPi"]
+    {
+        assert!(!valid_release_repository(invalid), "{invalid}");
+    }
+}
+
 impl Default for ReleaseSource {
     fn default() -> Self {
         Self {
             api_url: github_api_url(),
-            repo: GITHUB_REPO.into(),
+            repo: release_repository().unwrap_or_default(),
             client: pi_ai::http::shared_client(),
             token: pi_ai::env::process_env_value("GITHUB_TOKEN").filter(|token| !token.is_empty()),
         }
@@ -200,6 +227,9 @@ impl ReleaseSource {
 
     /// The latest published release (GitHub excludes drafts and pre-releases).
     pub async fn latest_release(&self, cancel: &CancellationToken) -> Result<GitHubRelease, UpdateError> {
+        if !valid_release_repository(&self.repo) {
+            return Err(UpdateError::Unsupported(NO_RELEASE_REPOSITORY.into()));
+        }
         let url = format!("{}/repos/{}/releases/latest", self.api_url.trim_end_matches('/'), self.repo);
         let body = self.download(&url, "application/vnd.github+json", cancel).await?;
         let value: Value = serde_json::from_slice(&body)

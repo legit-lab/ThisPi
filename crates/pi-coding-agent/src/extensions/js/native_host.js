@@ -26,8 +26,13 @@ export const isObject = (value) => typeof value === "object" && value !== null &
 export function mergePatch(target, patch) {
 	for (const [key, value] of Object.entries(patch)) {
 		if (value === null) delete target[key];
-		else if (isObject(value) && isObject(target[key])) mergePatch(target[key], value);
-		else target[key] = isObject(value) ? mergePatch({}, value) : value;
+		else if (isObject(value) && Object.hasOwn(target, key) && isObject(target[key])) mergePatch(target[key], value);
+		else {
+			const patched = isObject(value) ? mergePatch({}, value) : value;
+			if (key === "__proto__") {
+				Object.defineProperty(target, key, { value: patched, enumerable: true, configurable: true, writable: true });
+			} else target[key] = patched;
+		}
 	}
 	return target;
 }
@@ -325,6 +330,9 @@ export function hostMethods(state) {
 		"events.emit": (p) => (pi.events.emit(p.channel, p.data), done()),
 		"events.subscribe": (p) => {
 			if (!state.subscriptions.has(p.channel)) {
+				if (Array.isArray(state.spec.permissions) && state.subscriptions.size >= 128) {
+					throw rpcError(-32000, "Managed plugin subscription limit reached");
+				}
 				const forward = (data) => state.peer.notify("events.message", { channel: p.channel, data: toJson(data) });
 				state.subscriptions.set(p.channel, pi.events.on(p.channel, forward));
 			}

@@ -191,6 +191,7 @@ static REGISTRY: LazyLock<Registry> = LazyLock::new(|| {
     providers.insert("bedrock-converse-stream".into(), Arc::new(providers::bedrock::BedrockConverseStream));
     providers.insert("openai-codex-responses".into(), Arc::new(providers::openai_codex::OpenAICodexResponses));
     providers.insert("google-generative-ai".into(), Arc::new(providers::google::GoogleGenerativeAI));
+    providers.insert("google-interactions".into(), Arc::new(providers::google_interactions::GoogleInteractions));
     providers.insert("google-vertex".into(), Arc::new(providers::google_vertex::GoogleVertex));
     providers.insert("mistral-conversations".into(), Arc::new(providers::mistral::MistralConversations));
     providers.insert("pi-messages".into(), Arc::new(providers::pi_messages::PiMessages));

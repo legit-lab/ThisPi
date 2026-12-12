@@ -51,3 +51,5 @@ pub mod tools;
 pub mod update;
 pub mod usage_cli;
 pub mod virtual_models;
+#[cfg(all(feature = "native", feature = "compatibility"))]
+compile_error!("Build Native with --no-default-features --features native, or use the Compatibility feature.");

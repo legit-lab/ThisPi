@@ -41,7 +41,14 @@ pub struct LoadedExtensions {
 pub async fn load_extensions(services: &AgentSessionServices, options: &LoadOptions) -> LoadedExtensions {
     let entries = match &options.entries {
         Some(entries) => entries.clone(),
-        None => loader::load_entries(&services.resources().resources().extensions),
+        None => {
+            let resources = services.resources();
+            let mut entries = loader::load_entries(&resources.resources().extensions);
+            if cfg!(not(feature = "compatibility")) {
+                entries.retain(|entry| !is_migrated_marketplace_builtin(entry));
+            }
+            entries
+        }
     };
     if entries.is_empty() && options.inline.is_empty() {
         return LoadedExtensions::default();
@@ -71,10 +78,49 @@ pub async fn load_extensions(services: &AgentSessionServices, options: &LoadOpti
     LoadedExtensions { runner: Some(runner), diagnostics }
 }
 
+fn is_migrated_marketplace_builtin(entry: &LoadEntry) -> bool {
+    const MIGRATED: [(&str, &str); 2] = [
+        ("native:@pi-rust-extensions/todo/todo", "marketplace:todo"),
+        ("native:@pi-rust-extensions/subagents/subagents", "marketplace:subagents"),
+    ];
+    MIGRATED.iter().any(|(path, package)| {
+        entry.path == *path
+            && entry.source_info.as_ref().is_some_and(|info| {
+                info.source == *package || info.source.strip_prefix(package).is_some_and(|rest| rest.starts_with('@'))
+            })
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn suppresses_only_the_migrated_marketplace_builtins() {
+    use crate::resources::source_info::create_synthetic_source_info;
+
+    for (path, package, bin) in [
+        ("native:@pi-rust-extensions/todo/todo", "marketplace:todo@v0.5.28", "todo.exe"),
+        ("native:@pi-rust-extensions/subagents/subagents", "marketplace:subagents@v0.5.28", "pi-rust-ext.exe"),
+    ] {
+        let mut entry = LoadEntry { path: path.into(), ..LoadEntry::file(bin) };
+        assert!(!is_migrated_marketplace_builtin(&entry));
+        entry.source_info = Some(create_synthetic_source_info(path, package, None, None));
+        assert!(is_migrated_marketplace_builtin(&entry));
+        entry.source_info = Some(create_synthetic_source_info(path, "local", None, None));
+        assert!(!is_migrated_marketplace_builtin(&entry));
+    }
+    let web_path = "native:@pi-rust-extensions/web-search/web-search";
+    let mut web = LoadEntry { path: web_path.into(), ..LoadEntry::file("pi-rust-ext.exe") };
+    web.source_info = Some(create_synthetic_source_info(web_path, "marketplace:web-search@v0.5.28", None, None));
+    assert!(!is_migrated_marketplace_builtin(&web));
+}
+
 impl ExtensionRunner {
     /// Store the registry JavaScript published; tool changes reach the bound session.
     pub(crate) fn apply_registry(&self, value: Value) {
         let Ok(registry) = serde_json::from_value::<Registry>(value) else { return };
+        self.set_registry(registry);
+    }
+
+    pub(super) fn set_registry(&self, registry: Registry) {
         let tools_changed = {
             let mut current = self.registry.write().unwrap_or_else(|poisoned| poisoned.into_inner());
             let changed = current.tools != registry.tools;

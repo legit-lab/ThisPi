@@ -4,6 +4,20 @@ Created: 2026-10-29. Last updated: 2026-11-25.
 
 | Document | Use it when |
 | --- | --- |
+| [STATUS.md](STATUS.md) | You need the current milestone, exact upstream progress, or verification results. |
+| [ROADMAP.md](ROADMAP.md) | You are selecting the next ThisPi phase or milestone. |
+| [BUILD_HYGIENE.md](BUILD_HYGIENE.md) | You are selecting checks for a change, comparing audit findings, or managing Cargo artifacts. |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | You need the workspace map, native SDK comparison, or bootstrap audit. |
+| [DECISIONS.md](DECISIONS.md) | You need the rationale for ThisPi's engineering choices. |
+| [UPSTREAM_SYNC.md](UPSTREAM_SYNC.md) | You need exact upstream revisions or the synchronization workflow. |
+| [PARITY.md](PARITY.md) | You need the review status and behavioral verification approach. |
+| [SECURITY.md](SECURITY.md) | You are changing trust, credentials, extensions, or package verification. |
+| [EXTENSIONS.md](EXTENSIONS.md) | Install and run native plugins. |
+| [LEGACY_EXTENSION_MIGRATION.md](LEGACY_EXTENSION_MIGRATION.md) | Port an extension to the Rust SDK and keep its static resources. |
+| [PLUGIN_DEVELOPMENT.md](PLUGIN_DEVELOPMENT.md) | Scaffold, test, build and package a Rust plugin. |
+| [PLUGIN_MARKETPLACE.md](PLUGIN_MARKETPLACE.md) | Use and publish to a signed registry. |
+| [SDK_COMPATIBILITY.md](SDK_COMPATIBILITY.md) | Check supported SDK and manifest versions. |
+| [EXTENSION_SECURITY.md](EXTENSION_SECURITY.md) | Review process limits and managed plugin permissions. |
 | [../crates/pi-coding-agent/docs/settings.md](../crates/pi-coding-agent/docs/settings.md) | You configure list overflow or reduced-motion behavior in selectable TUI lists. |
 | [parity/README.md](parity/README.md) | You look for gaps against upstream pi or port an upstream commit. |
 | [parity/GAPS.md](parity/GAPS.md) | You need the open parity gaps and the pi-rust extensions. |

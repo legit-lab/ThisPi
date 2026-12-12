@@ -1,6 +1,5 @@
-//! `/share` (upstream `session-share.ts`): upload the HTML export to the user's pi-rust.com
-//! account (pi-rust extension), the branch JSONL to Radius when the `radius` provider has a
-//! credential, or publish the HTML export as a secret gist with `gh`.
+//! `/share`: upload HTML to a configured share service, upload the branch JSONL to Radius, or
+//! publish HTML as a secret gist with `gh`.
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -14,8 +13,8 @@ use tokio_util::sync::CancellationToken;
 use super::components::bordered_loader::BorderedLoader;
 use super::mode::InteractiveMode;
 use crate::export::pi_rust_share::{
-    ACCOUNT_LABEL, PiRustAccount, PiRustError, ShareOptions, delete_account, load_account_for, revoke_token,
-    save_account, share_url, sign_in, upload_share,
+    ACCOUNT_LABEL, PiRustAccount, PiRustError, SHARE_URL_REQUIRED, ShareOptions, delete_account, load_account_for,
+    revoke_token_for, save_account, share_url, sign_in, upload_share,
 };
 use crate::export::share::{
     DEFAULT_RADIUS_GATEWAY, DEFAULT_SHARE_TITLE, ShareOutcome, ShareRoute, SystemCommandRunner, check_gh_auth,
@@ -26,7 +25,7 @@ use crate::interactive_components::login::{LoginDialog, dialog_interaction};
 use crate::interactive_components::share_service::{
     SHARE_SERVICE_TITLE, apply_share_service, parse_share_service, share_service_options, should_ask_share_service,
 };
-use crate::settings::schema::SessionShareViewer;
+use crate::settings::schema::{SessionShareDestination, SessionShareViewer};
 
 /// Removes the temp directory of the share files when dropped.
 struct ShareDir(PathBuf);
@@ -38,12 +37,11 @@ impl Drop for ShareDir {
 }
 
 impl InteractiveMode {
-    /// `/share` to the `sessionShareDestination`: with `auto`, the pi-rust.com account when signed
-    /// in (unless `sessionShareViewer` is pi.dev), else Radius when signed in, else a secret GitHub
-    /// gist of the HTML export.
+    /// `/share` uses the configured destination. `auto` tries a matching share account when the
+    /// inherited viewer is selected, then Radius, then a secret GitHub gist.
     pub(super) fn handle_share_command(&self) {
-        // The first /share asks which service to use; Esc cancels and asks again next time.
-        if should_ask_share_service(&self.settings()) {
+        let origin = share_url();
+        if should_ask_share_service(&self.settings(), origin.as_deref()) {
             return self.spawn(move |mode| async move {
                 let answer = mode.ask_choice(SHARE_SERVICE_TITLE, share_service_options()).await.ok().flatten();
                 match parse_share_service(answer.as_deref()) {
@@ -55,11 +53,24 @@ impl InteractiveMode {
                 }
             });
         }
+        let destination = self.settings().session_share_destination();
+        let viewer = self.settings().session_share_viewer();
+        if destination == SessionShareDestination::PiRust && origin.is_none() {
+            return self.show_error(SHARE_URL_REQUIRED);
+        }
+        let account = origin
+            .as_deref()
+            .filter(|_| uses_pi_rust_account(destination, viewer))
+            .and_then(|origin| load_account_for(&self.agent_dir, origin));
         let session = self.session();
         let dir = ShareDir(std::env::temp_dir().join(format!("pi-share-{}", crate::session::ids::uuid_v4())));
         let jsonl = dir.0.join("session.jsonl");
         let created = crate::agent_session::output_file::create_private_dir(&dir.0).map_err(|error| {
-            anyhow::anyhow!(pi_js::JsError::from_io(&error, "mkdtemp", Some(&dir.0.display().to_string())).message)
+            anyhow::anyhow!(crate::extensions::values::io_message(
+                &error,
+                "mkdtemp",
+                Some(&dir.0.display().to_string())
+            ))
         });
         let exported = created.and_then(|()| {
             let file = session.session_file().ok_or_else(|| anyhow::anyhow!("Cannot export in-memory session"))?;
@@ -68,11 +79,6 @@ impl InteractiveMode {
         if let Err(error) = exported {
             return self.show_error(&format!("Failed to export session: {error}"));
         }
-        let destination = self.settings().session_share_destination();
-        let viewer = self.settings().session_share_viewer();
-        let origin = share_url();
-        let account =
-            if uses_pi_rust_account(destination, viewer) { load_account_for(&self.agent_dir, &origin) } else { None };
         self.spawn(move |mode| async move {
             let radius =
                 if route_needs_radius(destination, account.is_some()) { mode.radius_share_token().await } else { None };
@@ -82,10 +88,13 @@ impl InteractiveMode {
             };
             let account = match (route, radius) {
                 (ShareRoute::Radius, Some(token)) => return mode.share_via_radius(&jsonl, token).await,
-                (ShareRoute::PiRustSignIn, _) => match mode.sign_in_to_pi_rust(origin).await {
-                    Some(account) => Some(account),
-                    None => return,
-                },
+                (ShareRoute::PiRustSignIn, _) => {
+                    let Some(origin) = origin else { return mode.show_error(SHARE_URL_REQUIRED) };
+                    match mode.sign_in_to_pi_rust(origin).await {
+                        Some(account) => Some(account),
+                        None => return,
+                    }
+                }
                 _ => account,
             };
             if account.is_none()
@@ -155,14 +164,13 @@ impl InteractiveMode {
         }
     }
 
-    /// Signs in to pi-rust.com with a device code in a login dialog; Esc cancels. Saves the token
-    /// in the agent dir and returns the account.
+    /// Signs in to the configured share service with a device code. Esc cancels.
     async fn sign_in_to_pi_rust(&self, origin: String) -> Option<PiRustAccount> {
-        let title = format!("Sign in to {ACCOUNT_LABEL} to share");
-        let dialog = LoginDialog::new(&self.tui(), ACCOUNT_LABEL, |_, _| {}, Some(ACCOUNT_LABEL), Some(&title));
+        let title = "Sign in to the share service";
+        let dialog = LoginDialog::new(&self.tui(), ACCOUNT_LABEL, |_, _| {}, Some(ACCOUNT_LABEL), Some(title));
         let dialog = Rc::new(RefCell::new(dialog));
         let close = self.mount_view(dialog.clone());
-        self.set_blocked_status("share-sign-in", Some((BlockedKind::Auth, format!("Sign in to {ACCOUNT_LABEL}"))));
+        self.set_blocked_status("share-sign-in", Some((BlockedKind::Auth, title.into())));
         let interaction = dialog_interaction(&dialog);
         let cancel = dialog.borrow().cancel_token();
         let client = pi_ai::http::shared_client();
@@ -181,7 +189,7 @@ impl InteractiveMode {
             }
         };
         if let Err(error) = save_account(&self.agent_dir, &account) {
-            self.show_warning(&format!("Signed in, but could not save the {ACCOUNT_LABEL} token: {error}"));
+            self.show_warning(&format!("Signed in, but could not save the share service token: {error}"));
         } else {
             self.show_status(&format!("Signed in to {}", account.label()));
         }
@@ -189,7 +197,7 @@ impl InteractiveMode {
     }
 
     async fn share_via_pi_rust(&self, html: &Path, account: PiRustAccount) {
-        let (loader, cancel) = self.show_share_loader(&format!("Uploading to {ACCOUNT_LABEL}..."));
+        let (loader, cancel) = self.show_share_loader("Uploading to the share service...");
         let body = match std::fs::read(html) {
             Ok(body) => body,
             Err(error) => {
@@ -229,7 +237,7 @@ impl InteractiveMode {
                 self.show_error(&PiRustError::Unauthorized.to_string());
             }
             Ok(Err(error)) => self.show_error(&error.to_string()),
-            Err(error) => self.show_error(&format!("Failed to share on {ACCOUNT_LABEL}: {error}")),
+            Err(error) => self.show_error(&format!("Failed to upload session share: {error}")),
         }
     }
 
@@ -253,18 +261,22 @@ impl InteractiveMode {
         }
     }
 
-    /// `/logout` of pi-rust.com: revokes the stored token, then deletes it. A failed revoke still
-    /// deletes the local token and reports the failure.
+    /// Deletes the local share credential and revokes it when its server is still configured.
     pub(super) async fn sign_out_of_pi_rust(&self, account: PiRustAccount) {
-        let revoke = tokio::spawn(async move { revoke_token(&pi_ai::http::shared_client(), &account).await });
-        let revoked =
-            revoke.await.map_err(|error| error.to_string()).and_then(|result| result.map_err(|e| e.to_string()));
         if let Err(error) = delete_account(&self.agent_dir) {
             return self.show_error(&format!("Logout failed: {error}"));
         }
+        let origin = share_url();
+        let revoke =
+            tokio::spawn(
+                async move { revoke_token_for(&pi_ai::http::shared_client(), &account, origin.as_deref()).await },
+            );
+        let revoked =
+            revoke.await.map_err(|error| error.to_string()).and_then(|result| result.map_err(|e| e.to_string()));
         match revoked {
-            Ok(()) => self.show_status(&format!("Logged out of {ACCOUNT_LABEL}")),
-            Err(error) => self.show_warning(&format!("Removed the {ACCOUNT_LABEL} token from this computer. {error}")),
+            Ok(true) => self.show_status("Logged out of the share service"),
+            Ok(false) => self.show_status("Removed the saved share service token from this computer."),
+            Err(error) => self.show_warning(&format!("Removed the share service token from this computer. {error}")),
         }
     }
 }

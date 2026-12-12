@@ -127,6 +127,28 @@ fn user_message(text: &str, images: Vec<ContentBlock>) -> Message {
     Message::User(UserMessage { content: UserContent::Blocks(blocks), timestamp: pi_ai::now_ms() })
 }
 
+const PROMPT_WHILE_COMPACTING: &str =
+    "Cannot submit a prompt while compaction is in progress. Wait for compaction to finish and retry.";
+
+struct PromptPreflight<'a>(&'a AgentSession);
+
+impl<'a> PromptPreflight<'a> {
+    fn reserve(session: &'a AgentSession) -> anyhow::Result<Self> {
+        let mut state = lock(&session.state);
+        if state.manual_compaction.is_some() || state.branch_summary.is_some() {
+            anyhow::bail!(PROMPT_WHILE_COMPACTING);
+        }
+        state.prompt_preflights += 1;
+        Ok(Self(session))
+    }
+}
+
+impl Drop for PromptPreflight<'_> {
+    fn drop(&mut self) {
+        lock(&self.0.state).prompt_preflights -= 1;
+    }
+}
+
 impl AgentSession {
     /// Send a prompt and wait until the run settles (retries and queued work included).
     pub async fn prompt(&self, text: &str, images: Vec<ContentBlock>) -> anyhow::Result<PromptDisposition> {
@@ -148,9 +170,7 @@ impl AgentSession {
             return Ok(PromptDisposition::Handled);
         }
         if lock(&self.state).manual_compaction.is_some() {
-            anyhow::bail!(
-                "Cannot submit a prompt while compaction is in progress. Wait for compaction to finish and retry."
-            );
+            anyhow::bail!(PROMPT_WHILE_COMPACTING);
         }
         let preflight = |disposition| {
             if let Some(callback) = &options.preflight_result {
@@ -167,6 +187,7 @@ impl AgentSession {
         }
         // The commands above run at once, as an aborted run may be waiting for one of them.
         self.wait_for_aborted_run().await;
+        let reservation = PromptPreflight::reserve(self)?;
         let from_extension = source == "extension";
         let behavior = if self.is_streaming() { options.streaming_behavior } else { None };
         let Some((text, input_images)) = self.run_input_handlers(text, options.images.clone(), &source, behavior).await
@@ -204,7 +225,13 @@ impl AgentSession {
         }
         self.ensure_auth().await?;
         let trigger = RunTrigger::User { prompt: expanded, images: input_images, from_extension };
-        if !self.start_run(trigger, options.abort_epoch, || preflight(PromptDisposition::Started)).await? {
+        if !self
+            .start_run(trigger, options.abort_epoch, move || {
+                drop(reservation);
+                preflight(PromptDisposition::Started);
+            })
+            .await?
+        {
             preflight(PromptDisposition::Handled);
             return Ok(PromptDisposition::Handled);
         }
@@ -226,6 +253,9 @@ impl AgentSession {
             let mut state = lock(&self.state);
             if abort_epoch.is_some_and(|epoch| epoch != state.abort_epoch) {
                 return Ok(false);
+            }
+            if state.branch_summary.is_some() {
+                anyhow::bail!(PROMPT_WHILE_COMPACTING);
             }
             state.abort_requested = false;
             state.run_active = true;
@@ -299,8 +329,14 @@ impl AgentSession {
         prompt_options
     }
 
-    /// `/skill:name args` and `/template args` expansion; on an error the text is sent as is.
+    /// `/swarm <request>`, `/skill:name args`, and `/template args` expansion; on an error the text is sent as is.
     pub fn expand_input(&self, text: &str) -> String {
+        if let Some(super::SwarmSlashCommand::Run(request)) = super::parse_swarm_slash(text)
+            && self.builtin_extension_enabled("swarm")
+            && let Some(expanded) = self.prepare_swarm_prompt(&request)
+        {
+            return expanded;
+        }
         let services = self.services();
         let loader = services.resources();
         let resources = loader.resources();

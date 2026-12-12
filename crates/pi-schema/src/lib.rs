@@ -10,6 +10,8 @@ mod default;
 mod explain;
 mod formats;
 mod kind;
+mod patterns;
+mod resolver;
 
 use serde_json::Value;
 
@@ -28,11 +30,15 @@ pub fn coerce(schema: &Value, value: &Value) -> Value {
 /// Upstream pi-schema's `parse()` with the options of [`coerce`]: the coerced value when it is
 /// valid, else the errors of the coerced value.
 pub fn parse(schema: &Value, value: &Value) -> Result<Value, Vec<ValidationError>> {
-    let value = coerce(schema, value);
-    if Checker::new(schema).rejecting_unresolved_refs().is_valid(&value, schema) {
+    let checker = Checker::new(schema).rejecting_unresolved_refs();
+    if let Some(error) = patterns::invalid_pattern(schema, &checker) {
+        return Err(vec![error]);
+    }
+    let value = coerce::Coercer::with_checker(schema, checker.nested()).coerce(value);
+    if checker.is_valid(&value, schema) {
         return Ok(value);
     }
-    Err(explain::Explainer::new(schema).errors(schema, &value))
+    Err(explain::Explainer::new(checker).errors(schema, &value))
 }
 
 /// TypeBox `Value.Check(schema, value)`.

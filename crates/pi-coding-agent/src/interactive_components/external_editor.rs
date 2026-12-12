@@ -71,8 +71,8 @@ pub async fn edit_in_external_editor(command: &str, content: &str) -> ExternalEd
 /// A failed file call, in Node's words. Callers start the editor from key handlers, so a full or
 /// unwritable temp dir ends here instead of failing the handler.
 fn file_failed(error: &std::io::Error, syscall: &str, path: &Path) -> ExternalEditorResult {
-    let error = pi_js::JsError::from_io(error, syscall, Some(&path.display().to_string()));
-    ExternalEditorResult::Failed(format!("External editor failed: {}; prompt unchanged", error.message))
+    let message = crate::extensions::values::io_message(error, syscall, Some(&path.display().to_string()));
+    ExternalEditorResult::Failed(format!("External editor failed: {message}; prompt unchanged"))
 }
 
 async fn edit_in(base: &Path, command: &str, content: &str) -> ExternalEditorResult {

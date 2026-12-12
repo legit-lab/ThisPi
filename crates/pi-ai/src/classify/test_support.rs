@@ -29,7 +29,7 @@ pub(crate) fn context(json: Value) -> ClassifierContext {
 pub(crate) fn with_key(api_key: &str) -> ClassifierOptions {
     ClassifierOptions {
         request: RequestOptions { api_key: Some(api_key.into()), ..RequestOptions::default() },
-        temperature: None,
+        ..ClassifierOptions::default()
     }
 }
 

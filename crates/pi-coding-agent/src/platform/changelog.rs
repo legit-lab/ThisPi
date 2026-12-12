@@ -25,15 +25,12 @@ impl ChangelogEntry {
 
 /// Where relative changelog links point: a GitHub repository and the changelog's directory in it.
 #[derive(Clone, Copy, Debug)]
-pub struct ChangelogRepo {
-    pub github_repo: &'static str,
+pub struct ChangelogRepo<'a> {
+    pub github_repo: &'a str,
     pub link_base_path: &'static str,
     /// Old repository URLs rewritten to `github_repo`.
     pub legacy_repo_urls: &'static [&'static str],
 }
-
-pub const PI_RUST_CHANGELOG_REPO: ChangelogRepo =
-    ChangelogRepo { github_repo: "yannelli/pi-rust", link_base_path: "", legacy_repo_urls: &[] };
 
 static VERSION_HEADER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"##\s+\[?(\d+)\.(\d+)\.(\d+)\]?").expect("valid pattern"));
@@ -194,7 +191,7 @@ fn encode_uri(text: &str) -> String {
     encoded
 }
 
-fn normalize_link_target(target: &str, tag: &str, repo: &ChangelogRepo) -> String {
+fn normalize_link_target(target: &str, tag: &str, repo: &ChangelogRepo<'_>) -> String {
     let repo_url = format!("https://github.com/{}", repo.github_repo);
     let mut canonical = target.to_string();
     for legacy in repo.legacy_repo_urls {
@@ -227,7 +224,7 @@ fn normalize_link_target(target: &str, tag: &str, repo: &ChangelogRepo) -> Strin
 }
 
 /// Pin relative and branch links in `markdown` to the tag of `version` in `repo`.
-pub fn normalize_changelog_links_in(markdown: &str, version: &str, repo: &ChangelogRepo) -> String {
+pub fn normalize_changelog_links_in(markdown: &str, version: &str, repo: &ChangelogRepo<'_>) -> String {
     let tag = if version.starts_with('v') { version.to_string() } else { format!("v{version}") };
     INLINE_LINK
         .replace_all(markdown, |captures: &regex::Captures<'_>| {
@@ -238,7 +235,12 @@ pub fn normalize_changelog_links_in(markdown: &str, version: &str, repo: &Change
 
 /// [`normalize_changelog_links_in`] for this repository.
 pub fn normalize_changelog_links(markdown: &str, version: &str) -> String {
-    normalize_changelog_links_in(markdown, version, &PI_RUST_CHANGELOG_REPO)
+    let Some(repo) = crate::update::release::release_repository() else { return markdown.to_owned() };
+    normalize_changelog_links_in(
+        markdown,
+        version,
+        &ChangelogRepo { github_repo: &repo, link_base_path: "", legacy_repo_urls: &[] },
+    )
 }
 
 #[cfg(test)]

@@ -1,6 +1,5 @@
-//! Codemode for the pi agent harness: a QuickJS sandbox that runs model-written JavaScript which
-//! calls other tools, TypeScript declarations of those tools, BM25 tool search, and the `codemode`
-//! tool built on a host trait the application implements.
+//! Codemode for the pi agent harness: tool discovery and execution from bounded native plans
+//! or, with the compatibility feature, sandboxed JavaScript.
 
 mod calls;
 pub mod declarations;
@@ -11,9 +10,13 @@ pub mod host;
 pub mod identifier;
 pub mod js;
 pub mod loadout;
+#[cfg(feature = "compatibility")]
 mod model_checks;
+#[cfg(feature = "compatibility")]
 mod models;
 pub mod output;
+#[cfg(not(feature = "compatibility"))]
+mod plan;
 pub mod sandbox;
 pub mod schema;
 pub mod source;
@@ -27,15 +30,16 @@ pub use declarations::{
     render_tool_signature,
 };
 pub use description::{
-    CODEMODE_PROMPT_GUIDELINES, CODEMODE_PROMPT_SNIPPET, CODEMODE_TOOL_NAME, CodemodeDescriptionOptions, CodemodeMode,
-    DEFAULT_CODEMODE_INLINE_BUDGET, codemode_callable_tools, create_codemode_description, describe_script_call,
-    to_codemode_declaration,
+    CODEMODE_COMPATIBILITY, CODEMODE_PLAN_DESCRIPTION, CODEMODE_PROMPT_GUIDELINES, CODEMODE_PROMPT_SNIPPET,
+    CODEMODE_TOOL_NAME, CodemodeDescriptionOptions, CodemodeMode, DEFAULT_CODEMODE_INLINE_BUDGET,
+    codemode_callable_tools, create_codemode_description, describe_script_call, to_codemode_declaration,
 };
 pub use discovery::is_namespace_name;
 pub use execute::{
     CODEMODE_MEMORY_LIMIT_BYTES, CodemodeToolOutput, MAX_CONCURRENT_CODEMODE_WORKERS, execute_codemode,
     set_codemode_worker_limit,
 };
+pub use host::MAX_CONCURRENT_MODEL_CALLS;
 pub use host::{
     CodemodeHost, CodemodeModels, CodemodeToolInfo, ModelType, NestedToolOutcome, ToolExposure, ToolNamespace,
 };
@@ -43,7 +47,6 @@ pub use identifier::to_codemode_identifier;
 pub use loadout::{
     CODEMODE_DOCS_FILE_NAME, CodemodeToolOptions, ToolLoadout, ToolLoadoutChanges, prepare_codemode_loadout,
 };
-pub use models::MAX_CONCURRENT_MODEL_CALLS;
 pub use sandbox::{
     AcquireWorker, CodemodeCall, CodemodeCallStatus, CodemodeCallTarget, CodemodeDeclaredGlobal, CodemodeDeclaredTool,
     CodemodeDuring, CodemodeError, CodemodeErrorKind, CodemodeHostCall, CodemodeOutcome, CodemodeOutputItem,
@@ -58,7 +61,8 @@ pub use source::{
 };
 pub use store::{CODEMODE_STORE_ENTRY_TYPE, CodemodeStoreEntryData, read_codemode_store};
 pub use tool::{
-    CODEMODE_TOOL_EXPOSURE, CodemodeTool, codemode_constrained_sampling, codemode_schema, codemode_script_reach,
+    CODEMODE_TOOL_EXPOSURE, CodemodeTool, codemode_constrained_sampling, codemode_input_source, codemode_schema,
+    codemode_script_reach,
 };
 pub use tool_search::{
     Bm25Ranker, ContextSearchEntry, DEFAULT_TOOL_SEARCH_LIMIT, DeferredSearchResult, TOOL_SEARCH_DESCRIPTION,

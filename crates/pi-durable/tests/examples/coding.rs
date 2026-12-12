@@ -33,12 +33,9 @@ fn path_of(path: &Path) -> String {
     path.strip_prefix(r"\\?\").map_or(path.clone(), str::to_owned)
 }
 
-/// How `pwd` prints a path: Git Bash on Windows shows `C:\a\b` as `/c/a/b`.
+/// On Windows the fixture uses `cygpath -am` to avoid MSYS mount aliases.
 fn shell_path(path: &str) -> String {
-    match path.split_once(":\\") {
-        Some((drive, rest)) if cfg!(windows) => format!("/{}/{}", drive.to_lowercase(), rest.replace('\\', "/")),
-        _ => path.to_owned(),
-    }
+    if cfg!(windows) { path.replace('\\', "/") } else { path.to_owned() }
 }
 
 async fn ask(conversation: &Conversation, text: &str) {
@@ -87,7 +84,8 @@ async fn ex26_coding_agent_follows_cwd_changes_and_live_settings() {
         let env = local_env(&target.cwd.unwrap_or_else(|| fallback.clone()));
         Box::pin(async move { Ok(Some(env)) })
     });
-    let pwd = || tool_call("bash", json!({ "command": "pwd" }));
+    let print_cwd = if cfg!(windows) { "cygpath -am ." } else { "pwd" };
+    let pwd = || tool_call("bash", json!({ "command": print_cwd }));
     setup.faux.set_responses([pwd(), answer("Done."), pwd(), answer("Done.")]);
     let (harness, root) = open_chat_with(memory(), &setup, options).await;
     root.configure(AgentChange { cwd: Change::Set(root_path.clone()), ..Default::default() }, &ctx()).await.unwrap();

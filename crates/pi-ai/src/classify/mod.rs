@@ -5,6 +5,7 @@ mod llama_cpp;
 mod llama_render;
 mod openai_decisions;
 mod ordered_map;
+mod pi_decision;
 pub(crate) mod shared;
 mod system_one;
 mod types;
@@ -51,6 +52,7 @@ pub struct ClassifierOptions {
     /// Divides the answer logits before they are normalized into probabilities; values above 1
     /// soften the distribution. Must be positive. APIs that cannot apply it ignore it.
     pub temperature: Option<f64>,
+    pub session_id: Option<String>,
 }
 
 /// One classifier wire protocol, such as `typesafe-system-one`. Implementations report every
@@ -71,6 +73,7 @@ static REGISTRY: LazyLock<Registry> = LazyLock::new(|| {
     apis.insert("typesafe-system-one".into(), Arc::new(TypeSafeSystemOne));
     apis.insert("cloudflare-workers-ai-system-one".into(), Arc::new(CloudflareWorkersAISystemOne));
     apis.insert("openai-decisions".into(), Arc::new(OpenAIDecisions));
+    apis.insert("pi-decision".into(), Arc::new(pi_decision::PiDecision));
     apis.insert("llama-cpp-classify".into(), Arc::new(LlamaCppClassify));
     RwLock::new(apis)
 });

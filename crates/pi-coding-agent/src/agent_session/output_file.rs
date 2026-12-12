@@ -104,7 +104,7 @@ impl OutputFile {
 /// Node's message for a failed file call, such as `ENOSPC: no space left on device, write`.
 fn node_error(error: &std::io::Error, syscall: &str, path: Option<&Path>) -> String {
     let path = path.map(|path| path.display().to_string());
-    pi_js::JsError::from_io(error, syscall, path.as_deref()).message
+    crate::extensions::values::io_message(error, syscall, path.as_deref())
 }
 
 #[cfg(test)]

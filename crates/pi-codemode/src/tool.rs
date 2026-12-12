@@ -1,5 +1,5 @@
-//! The `codemode` tool as an [`AgentTool`]: the model writes JavaScript that calls other tools
-//! through the [`CodemodeHost`], and only the script's output reaches the model.
+//! The `codemode` tool as an [`AgentTool`]: a plan or compatibility script calls other tools
+//! through the [`CodemodeHost`], and only its selected output reaches the model.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -9,7 +9,9 @@ use pi_agent::{
     AgentTool, AgentToolResult, ExecuteToolOptions, ToolContext, ToolLoadout, ToolLoadoutChanges, ToolReach,
     ToolUpdateCallback,
 };
-use serde_json::{Map, Value, json};
+#[cfg(any(feature = "compatibility", test))]
+use serde_json::json;
+use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
 
 use crate::description::{
@@ -19,7 +21,9 @@ use crate::description::{
 use crate::execute::{CodemodeToolOutput, execute_codemode};
 use crate::host::{CodemodeHost, CodemodeModels, CodemodeToolInfo, NestedToolOutcome, ToolExposure};
 use crate::loadout::{CodemodeToolOptions, prepare_codemode_loadout};
+#[cfg(feature = "compatibility")]
 use crate::source::CODEMODE_SOURCE_GRAMMAR;
+use crate::source::CodemodeSourceError;
 use crate::store::CodemodeStoreEntryData;
 
 /// Scripts must not start other scripts, so the tool is offered to the model only.
@@ -27,16 +31,42 @@ pub const CODEMODE_TOOL_EXPOSURE: ToolExposure = ToolExposure::ModelOnly;
 
 /// JSON Schema of the `codemode` arguments.
 pub fn codemode_schema() -> Value {
-    json!({
-        "type": "object",
-        "properties": { "code": { "type": "string", "description": "Raw JavaScript source." } },
-        "required": ["code"],
-    })
+    #[cfg(feature = "compatibility")]
+    {
+        json!({
+            "type": "object",
+            "properties": { "code": { "type": "string", "description": "Raw JavaScript source." } },
+            "required": ["code"],
+        })
+    }
+    #[cfg(not(feature = "compatibility"))]
+    crate::plan::schema()
 }
 
-/// Capable models write the script as raw text instead of a JSON-escaped string.
+/// Capable models write the compatibility script as raw text instead of a JSON-escaped string.
+#[cfg(feature = "compatibility")]
 pub fn codemode_constrained_sampling() -> Value {
     json!({ "type": "grammar", "variants": { "openai_lark": CODEMODE_SOURCE_GRAMMAR } })
+}
+
+/// Native arguments already use the structured JSON schema and have no custom grammar.
+#[cfg(not(feature = "compatibility"))]
+pub fn codemode_constrained_sampling() -> Value {
+    Value::Null
+}
+
+/// Convert model-facing arguments to the source passed to the executor.
+pub fn codemode_input_source(input: &Map<String, Value>) -> Result<String, CodemodeSourceError> {
+    #[cfg(feature = "compatibility")]
+    {
+        input
+            .get("code")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .ok_or_else(|| CodemodeSourceError("codemode expects a code string".into()))
+    }
+    #[cfg(not(feature = "compatibility"))]
+    crate::plan::input_source(input)
 }
 
 /// Script globals that list or look up tools and namespaces, which the script may then call by any name.
@@ -116,8 +146,9 @@ impl CodemodeTool {
         cancel: CancellationToken,
         on_update: ToolUpdateCallback,
     ) -> anyhow::Result<AgentToolResult> {
-        let code = args.get("code").and_then(Value::as_str).unwrap_or_default();
-        let output = execute_codemode(host, tool_call_id, code, cancel, Some(on_update), &self.options).await?;
+        let args = args.as_object().ok_or_else(|| CodemodeSourceError("codemode expects a JSON object".into()))?;
+        let code = codemode_input_source(args)?;
+        let output = execute_codemode(host, tool_call_id, &code, cancel, Some(on_update), &self.options).await?;
         Ok(AgentToolResult {
             content: output.content,
             details: Some(serde_json::to_value(&output.details)?),
@@ -190,7 +221,8 @@ impl AgentTool for CodemodeTool {
     }
 
     fn constrained_sampling(&self) -> Option<Value> {
-        Some(codemode_constrained_sampling())
+        let sampling = codemode_constrained_sampling();
+        (!sampling.is_null()).then_some(sampling)
     }
 
     fn prompt_snippet(&self) -> Option<&str> {
@@ -202,7 +234,30 @@ impl AgentTool for CodemodeTool {
     }
 
     fn reaches_tools(&self, input: &Value) -> Option<ToolReach> {
-        Some(codemode_script_reach(input.get("code")))
+        #[cfg(feature = "compatibility")]
+        {
+            Some(codemode_script_reach(input.get("code")))
+        }
+        #[cfg(not(feature = "compatibility"))]
+        {
+            use crate::plan::{Plan, Step};
+
+            let plan = input
+                .as_object()
+                .and_then(|input| codemode_input_source(input).ok())
+                .and_then(|source| Plan::parse(&source).ok());
+            let mut names = Vec::new();
+            if let Some(plan) = plan {
+                for step in plan.steps {
+                    if let Step::Call { tool, .. } = step {
+                        names.push(tool);
+                    } else {
+                        return Some(ToolReach::All);
+                    }
+                }
+            }
+            Some(ToolReach::Words(names))
+        }
     }
 
     fn prepare_loadout(&self, loadout: &ToolLoadout) -> Option<ToolLoadoutChanges> {

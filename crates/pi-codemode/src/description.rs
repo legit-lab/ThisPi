@@ -11,16 +11,34 @@ use crate::identifier::to_codemode_identifier;
 use crate::js::{js_stringify, js_trim, locale_compare, quote, utf16_len};
 
 pub const CODEMODE_TOOL_NAME: &str = "codemode";
+/// Whether this dependency graph enabled the JavaScript executor and its wire format.
+pub const CODEMODE_COMPATIBILITY: bool = cfg!(feature = "compatibility");
+
+pub const CODEMODE_PLAN_DESCRIPTION: &str = r#"Run a sequential JSON plan, not JavaScript. Example: {"steps":[{"op":"call","tool":"read","args":{"path":"README.md"}}]}.
+- `call` takes the exact tool name and an `args` object (default `{}`), or `args_from` (a JSON Pointer into the previous step's selected result, which must point to an object).
+- `search` takes `query` and optional `namespace` and `limit`. `describe_tool` takes `tool`; `describe_namespace` takes `namespace`. Use these to find tools and their argument schemas before calling them.
+- Any step can use `select` (JSON Pointer into its result; `""` means the whole value) and `show: false` to hide its output. Tool results are structured JSON when the tool returns it with a schema, otherwise text. The first failure stops the plan; completed calls are not undone.
+- Limits: 64 steps, 256 KiB serialized input, 1 MiB selected JSON per step and 1 MiB total text before formatting, 20 search hits. Optional `timeout_ms` is 1–300000 (default 300000); `max_output_tokens` is 0–10000 (default 10000).
+- The session call log has at most one row per tool step, with 200-character argument and 500-character error previews. No code, loops, parallel steps, persistent plan state, image output, or model helpers."#;
+
 /// Default token budget for tool declarations in the description (`codemode.inlineBudget`).
 pub const DEFAULT_CODEMODE_INLINE_BUDGET: usize = 3000;
 /// Characters per token when estimating the cost of a tool section.
 const CHARS_PER_TOKEN: usize = 4;
 
+#[cfg(feature = "compatibility")]
 pub const CODEMODE_PROMPT_SNIPPET: &str = "Run JavaScript that calls other tools";
+#[cfg(feature = "compatibility")]
 pub const CODEMODE_PROMPT_GUIDELINES: [&str; 1] = [
     "Use codemode to batch independent tool calls (Promise.allSettled), chain them, or filter large output, instead of many separate calls.",
 ];
+#[cfg(not(feature = "compatibility"))]
+pub const CODEMODE_PROMPT_SNIPPET: &str = "Run a sequential JSON plan that calls other tools";
+#[cfg(not(feature = "compatibility"))]
+pub const CODEMODE_PROMPT_GUIDELINES: [&str; 1] =
+    ["Use codemode to group sequential tool calls or show only selected result fields."];
 
+#[cfg(feature = "compatibility")]
 const DESCRIPTION_INTRO: &str = "Run JavaScript that calls other tools. The input is raw JavaScript (not JSON, no code fence), run as an async function body in a QuickJS sandbox: top-level `await` and `return` work. No Node, file system, network, or timers.
 - `await tools.<name>({ ...args })` resolves to a string, or an object if the tool's declaration says so, and rejects with an Error on failure. A tool whose declaration returns an object resolves on failure too when it returned that object; check its fields. Calls still running when the script ends are cancelled.
 - Optional first line: `// @options: {\"max_output_tokens\": 10000, \"timeout_ms\": 60000}`";
@@ -37,6 +55,7 @@ pub enum CodemodeMode {
 }
 
 /// One line per global. `docs_path` names the reference with the `models` API.
+#[cfg(feature = "compatibility")]
 fn describe_globals(models: Option<&str>) -> String {
     let mut lines = vec![
         "Globals:".to_string(),
@@ -168,7 +187,10 @@ pub fn create_codemode_description(tools: &[CodemodeToolInfo], options: &Codemod
     });
     let shown = select_catalog(&groups, options.inline_budget);
 
+    #[cfg(feature = "compatibility")]
     let mut sections = vec![DESCRIPTION_INTRO.to_string(), describe_globals(options.models_docs_path.as_deref())];
+    #[cfg(not(feature = "compatibility"))]
+    let mut sections = vec![CODEMODE_PLAN_DESCRIPTION.to_owned()];
     if declarations.is_empty() {
         return sections.join("\n\n");
     }
@@ -249,16 +271,35 @@ fn describe_output(name: &str, schema: Option<&Value>) -> String {
     if !rendered.contains('\n') {
         return format!("`{rendered}`");
     }
-    format!("a value; `await describeTool({})` shows its type", quote(name))
+    #[cfg(feature = "compatibility")]
+    {
+        format!("a value; `await describeTool({})` shows its type", quote(name))
+    }
+    #[cfg(not(feature = "compatibility"))]
+    {
+        format!("a value; use `describe_tool` with `tool: {}` to see its type", quote(name))
+    }
 }
 
 /// A declared tool's description followed by how scripts call it and what the call resolves to.
 pub fn describe_script_call(tool: &CodemodeToolInfo) -> String {
     let declaration = to_codemode_declaration(tool, &[]);
-    format!(
-        "{}\n\nCodemode: `tools.{}(args)` resolves to {}.",
-        js_trim(&tool.description),
-        to_codemode_identifier(&tool.name),
-        describe_output(&tool.name, declaration.output_schema.as_ref())
-    )
+    let output = describe_output(&tool.name, declaration.output_schema.as_ref());
+    #[cfg(feature = "compatibility")]
+    {
+        format!(
+            "{}\n\nCodemode: `tools.{}(args)` resolves to {}.",
+            js_trim(&tool.description),
+            to_codemode_identifier(&tool.name),
+            output
+        )
+    }
+    #[cfg(not(feature = "compatibility"))]
+    {
+        format!(
+            "{}\n\nCodemode: a `call` step with `tool: {}` returns {output}.",
+            js_trim(&tool.description),
+            quote(&tool.name)
+        )
+    }
 }

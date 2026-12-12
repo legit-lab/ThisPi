@@ -346,6 +346,7 @@ impl AgentSession {
     }
 
     /// The recorder for built-in tools that run outside the session's tool set.
+    #[cfg(feature = "compatibility")]
     pub(crate) fn file_change_recorder(&self) -> SharedFileChangeRecorder {
         session_recorder(self.weak.clone())
     }

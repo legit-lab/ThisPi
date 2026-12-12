@@ -1,7 +1,5 @@
-//! `/share` (upstream `modes/interactive/session-share.ts`): upload the HTML export to the user's
-//! pi-rust.com account (pi-rust extension), upload the branch JSONL as a Radius artifact, or
-//! publish the HTML export as a private GitHub gist through the `gh` CLI and link it in the share
-//! viewer. Gist links open on pi-rust.com unless `sessionShareViewer` is `pi.dev`.
+//! `/share` uploads HTML to an explicitly configured share service, uploads the branch JSONL as
+//! a Radius artifact, or publishes the HTML as a secret GitHub gist through the `gh` CLI.
 
 use std::path::{Path, PathBuf};
 
@@ -17,40 +15,38 @@ use super::theme::ExportTheme;
 use super::tool_renderer::ToolHtmlRenderer;
 use crate::settings::schema::{SessionShareDestination, SessionShareViewer};
 
-/// Upstream's gist viewer, the default.
+/// Upstream's gist viewer, the default and the fallback for the inherited viewer setting.
 pub const PI_DEV_SHARE_VIEWER_URL: &str = "https://pi.dev/session/";
-/// pi-rust.com's gist viewer (pi-rust extension), for `sessionShareViewer: "pi-rust"`.
-pub const PI_RUST_SHARE_VIEWER_URL: &str = "https://pi-rust.com/session/";
 pub const DEFAULT_RADIUS_GATEWAY: &str = "https://radius.pi.dev";
 pub const ENV_SHARE_VIEWER_URL: &str = "PI_SHARE_VIEWER_URL";
 /// The share title when the session has no name.
 pub const DEFAULT_SHARE_TITLE: &str = "Pi session";
 
-/// The viewer base URL of a `sessionShareViewer` value.
-pub fn viewer_base_url(viewer: SessionShareViewer) -> &'static str {
-    match viewer {
-        SessionShareViewer::PiRust => PI_RUST_SHARE_VIEWER_URL,
-        SessionShareViewer::PiDev => PI_DEV_SHARE_VIEWER_URL,
-    }
+/// The viewer base URL without an override.
+pub fn viewer_base_url(_viewer: SessionShareViewer) -> &'static str {
+    PI_DEV_SHARE_VIEWER_URL
 }
 
-/// Viewer link for a gist: `$PI_SHARE_VIEWER_URL` (or the `viewer` setting's base) followed by `#<gist id>`.
+/// Viewer link for a gist. `PI_SHARE_VIEWER_URL` overrides the pi.dev fallback.
 pub fn share_viewer_url(viewer: SessionShareViewer, gist_id: &str) -> String {
-    share_viewer_url_with(std::env::var(ENV_SHARE_VIEWER_URL).ok().as_deref(), viewer, gist_id)
+    share_viewer_url_with(pi_ai::env::process_env_value(ENV_SHARE_VIEWER_URL).as_deref(), viewer, gist_id)
 }
 
-/// [`share_viewer_url`] with an explicit override; `None` or empty uses the `viewer` setting's base.
+/// [`share_viewer_url`] with an explicit override.
 pub fn share_viewer_url_with(base: Option<&str>, viewer: SessionShareViewer, gist_id: &str) -> String {
-    let base = base.filter(|url| !url.is_empty()).unwrap_or(viewer_base_url(viewer));
+    let base = base
+        .map(str::trim)
+        .filter(|url| reqwest::Url::parse(url).is_ok_and(|url| matches!(url.scheme(), "http" | "https")))
+        .unwrap_or(viewer_base_url(viewer));
     format!("{base}#{gist_id}")
 }
 
 /// Where one `/share` goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShareRoute {
-    /// The signed-in pi-rust.com account.
+    /// The signed-in share service account.
     PiRust,
-    /// The pi-rust.com account after the user signs in.
+    /// The share service account after the user signs in.
     PiRustSignIn,
     Radius,
     Gist,
@@ -58,8 +54,7 @@ pub enum ShareRoute {
 
 pub const RADIUS_NOT_CONFIGURED: &str = "Radius authentication is not configured. Run '/login radius' first.";
 
-/// Whether `/share` looks for a pi-rust.com account: always for `pi-rust`, and for `auto` unless
-/// the user chose pi.dev's viewer, so `auto` then behaves as upstream (Radius, else a gist).
+/// Whether `/share` can use a configured share account for the destination and viewer settings.
 pub fn uses_pi_rust_account(destination: SessionShareDestination, viewer: SessionShareViewer) -> bool {
     match destination {
         SessionShareDestination::PiRust => true,
@@ -77,8 +72,7 @@ pub fn route_needs_radius(destination: SessionShareDestination, pi_rust_signed_i
     }
 }
 
-/// The route for `destination`: `auto` prefers the signed-in pi-rust.com account, then Radius,
-/// then a gist. An explicit `radius` without a credential fails.
+/// The route for `destination`. `auto` prefers a matching share account, then Radius, then a gist.
 pub fn share_route(
     destination: SessionShareDestination,
     pi_rust_signed_in: bool,
@@ -156,7 +150,7 @@ impl std::fmt::Display for ShareError {
 
 impl std::error::Error for ShareError {}
 
-/// `PiRust` is a share in the user's pi-rust.com account.
+/// `PiRust` is a share uploaded to a compatible share service.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ShareOutcome {
     Radius { url: String },
@@ -292,11 +286,11 @@ pub struct ShareRequest<'a> {
     pub tool_renderer: Option<&'a (dyn ToolHtmlRenderer + Sync)>,
     /// Set when the `radius` provider has a valid credential; the gist path is skipped then.
     pub radius: Option<RadiusTarget>,
-    /// The signed-in pi-rust.com account; it wins over Radius and the gist.
+    /// An explicitly selected share account and its service origin.
     pub pi_rust: Option<PiRustAccount>,
-    /// The share title on pi-rust.com.
+    /// The title of a share on that service.
     pub title: String,
-    /// Expiry and visibility on pi-rust.com.
+    /// Expiry and visibility of a share on that service.
     pub pi_rust_options: ShareOptions,
     pub viewer: SessionShareViewer,
     pub runner: &'a dyn ShareCommandRunner,
@@ -312,8 +306,7 @@ impl Drop for TempDir {
     }
 }
 
-/// Share the session to the pi-rust.com account, else through Radius, else as a private gist
-/// (upstream `shareSession`).
+/// Share the session to the supplied account, else through Radius, else as a secret gist.
 pub async fn share_session(request: ShareRequest<'_>) -> Result<ShareOutcome, ShareError> {
     let dir = std::env::temp_dir().join(format!("pi-share-{}", random_hex(12)));
     crate::agent_session::output_file::create_private_dir(&dir).map_err(|error| export_failed(&error))?;

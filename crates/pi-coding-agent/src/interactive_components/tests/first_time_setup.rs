@@ -145,7 +145,8 @@ fn renders_the_theme_step_first() {
     let lines = trimmed(&harness);
     assert!(lines[0].starts_with("────"), "{lines:?}");
     assert_eq!(&lines[2..6], [" ██████", " ██  ██", " ████  ██", " ██    ██"]);
-    assert!(lines.iter().any(|l| l == " Welcome to pi, the minimal coding agent."), "{lines:?}");
+    let welcome = format!(" Welcome to {}, the minimal coding agent.", crate::resources::brand::app_title());
+    assert!(lines.contains(&welcome), "{lines:?}");
     assert!(lines.iter().any(|l| l == " Pick a theme."));
     assert!(lines.iter().any(|l| l == " → System (matches your terminal colors)"));
     assert!(lines.iter().any(|l| l == "   Dark"));

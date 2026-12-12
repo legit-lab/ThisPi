@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+#[cfg(feature = "compatibility")]
 use pi_js::HostValue;
 use serde_json::{Value, json};
 
@@ -94,19 +95,49 @@ impl ToolRenderRequest {
     }
 }
 
+#[cfg(feature = "compatibility")]
 fn values(args: Vec<Value>) -> Vec<HostValue> {
     args.into_iter().map(HostValue::from).collect()
 }
 
 impl ExtensionRunner {
     fn blocking_json(&self, method: &str, args: Vec<Value>) -> Option<Value> {
-        let result = self.host().blocking_call_method_within(method, values(args), HOOK_LIMIT);
-        result.ok().map(HostValue::into_json).filter(|value| !value.is_null())
+        self.blocking_call_json(method, args, HOOK_LIMIT).ok().filter(|value| !value.is_null())
     }
 
     fn blocking_component(&self, method: &str, args: Vec<Value>) -> Option<JsComponent> {
-        let component = self.host().blocking_call_method_opt_ref(method, values(args));
-        component.ok().flatten().map(JsComponent::new)
+        #[cfg(feature = "compatibility")]
+        if !self.is_native() {
+            return self
+                .host()
+                .ok()?
+                .blocking_call_method_opt_ref(method, values(args))
+                .ok()
+                .flatten()
+                .map(JsComponent::new);
+        }
+        self.native_component(method, args)
+    }
+
+    fn native_component(&self, method: &str, args: Vec<Value>) -> Option<JsComponent> {
+        let arg = |index: usize| args.get(index).unwrap_or(&Value::Null);
+        let (method, params) = match method {
+            "renderMessage" => ("render.message", json!({"customType":arg(0),"message":arg(1),"options":arg(2)})),
+            "renderEntry" => ("render.entry", json!({"customType":arg(0),"entry":arg(1),"options":arg(2)})),
+            "renderToolCall" => (
+                "render.toolCall",
+                json!({"toolName":arg(0),"toolCallId":arg(2)["toolCallId"],"args":arg(1),"context":arg(2)}),
+            ),
+            "renderToolResult" | "renderToolResultExpanded" => {
+                let name = if method == "renderToolResult" { "render.toolResult" } else { "render.toolResultExpanded" };
+                (
+                    name,
+                    json!({"toolName":arg(0),"toolCallId":arg(3)["toolCallId"],"result":arg(1),"options":arg(2),"context":arg(3)}),
+                )
+            }
+            _ => return None,
+        };
+        Some(super::native_host::render_component(self, method, params))
     }
 
     /// Registered shortcuts the keybindings allow, last registration first, with a warning for
@@ -232,9 +263,13 @@ impl ExtensionRunner {
         if !self.has_entry_renderer(custom_type) {
             return Ok(None);
         }
-        let args = values(vec![json!(custom_type), entry.clone(), json!({"expanded": expanded})]);
-        let component = self.host().blocking_call_method_opt_ref("renderEntry", args);
-        component.map(|component| component.map(JsComponent::new)).map_err(|error| error.message)
+        let args = vec![json!(custom_type), entry.clone(), json!({"expanded": expanded})];
+        #[cfg(feature = "compatibility")]
+        if !self.is_native() {
+            let component = self.host().and_then(|host| host.blocking_call_method_opt_ref("renderEntry", values(args)));
+            return component.map(|component| component.map(JsComponent::new)).map_err(|error| error.message);
+        }
+        Ok(self.native_component("renderEntry", args))
     }
 
     /// The renderers of `tool_name`: its own or those of `registerToolRenderer` resolvers.
@@ -296,11 +331,19 @@ impl ExtensionRunner {
 
     /// Forget the renderer state of a tool call whose row is gone.
     pub fn release_tool_render(&self, tool_call_id: &str) {
-        let host = self.host().clone();
-        let id = json!(tool_call_id);
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            handle.spawn(async move { host.call_method("releaseToolRender", vec![id.into()]).await });
+        if self.is_native() {
+            return;
         }
+        #[cfg(feature = "compatibility")]
+        {
+            let Ok(host) = self.host().cloned() else { return };
+            let id = json!(tool_call_id);
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(async move { host.call_method("releaseToolRender", vec![id.into()]).await });
+            }
+        }
+        #[cfg(not(feature = "compatibility"))]
+        let _tool_call_id = tool_call_id;
     }
 
     /// The extensions' Markdown transformers as one, or `None` when none is registered.

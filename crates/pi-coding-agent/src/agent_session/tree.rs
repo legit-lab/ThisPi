@@ -8,10 +8,10 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use super::{AgentSession, SummarizationSource, lock};
+use crate::compaction::branch::{collect_entries_for_branch_summary_at, resolve_tree_navigation_target};
 use crate::compaction::utils::user_content_text;
 use crate::compaction::{
-    BranchSummaryOptions, CompactionDetails, ContextUsage, collect_entries_for_branch_summary, context_usage,
-    generate_branch_summary,
+    BranchSummaryOptions, CompactionDetails, ContextUsage, context_usage, generate_branch_summary,
 };
 use crate::export::{ExportTheme, ExportTool, HtmlExportOptions, export_session_html};
 use crate::session::usage::SessionStats;
@@ -96,6 +96,38 @@ pub(crate) struct UsageKey {
     context_window: u64,
 }
 
+struct TreeReservation<'a> {
+    session: &'a AgentSession,
+    cancel: CancellationToken,
+}
+
+impl<'a> TreeReservation<'a> {
+    fn reserve(session: &'a AgentSession) -> anyhow::Result<Self> {
+        let cancel = CancellationToken::new();
+        {
+            let mut state = lock(&session.state);
+            if state.run_active || state.prompt_preflights > 0 {
+                anyhow::bail!("Wait for the current response to finish before navigating the session tree.");
+            }
+            if state.manual_compaction.is_some() || state.auto_compaction.is_some() || state.branch_summary.is_some() {
+                anyhow::bail!(
+                    "Wait for the current compaction or tree navigation to finish before navigating the session tree."
+                );
+            }
+            state.branch_summary = Some(cancel.clone());
+        }
+        session.notify_idle();
+        Ok(Self { session, cancel })
+    }
+}
+
+impl Drop for TreeReservation<'_> {
+    fn drop(&mut self) {
+        lock(&self.session.state).branch_summary = None;
+        self.session.notify_idle();
+    }
+}
+
 impl AgentSession {
     /// Move to another entry of the session tree in the same file, summarizing the abandoned
     /// branch when asked. A user or custom message target moves to its parent.
@@ -104,48 +136,50 @@ impl AgentSession {
         target_id: &str,
         options: NavigateTreeOptions,
     ) -> anyhow::Result<NavigateTreeResult> {
-        if self.is_streaming() {
-            anyhow::bail!("Wait for the current response to finish before navigating the session tree.");
-        }
-        if self.is_compacting() {
-            anyhow::bail!(
-                "Wait for the current compaction or tree navigation to finish before navigating the session tree."
-            );
-        }
-        let (old_leaf, entries, common_ancestor) = {
+        let reservation = TreeReservation::reserve(self)?;
+        let (old_leaf, new_leaf, editor_text, entries, common_ancestor) = {
             let session = self.session_manager();
-            let old_leaf = session.leaf_id().map(String::from);
-            if old_leaf.as_deref() == Some(target_id) {
+            let old_leaf = session.leaf_id();
+            let target = session.get_entry(target_id).ok_or_else(|| anyhow::anyhow!("Entry {target_id} not found"))?;
+            let (new_leaf, editor_text) = resolve_tree_navigation_target(target);
+            if old_leaf == Some(target_id) && new_leaf == old_leaf {
                 return Ok(NavigateTreeResult::default());
             }
-            if session.get_entry(target_id).is_none() {
-                anyhow::bail!("Entry {target_id} not found");
-            }
-            let (entries, ancestor) = collect_entries_for_branch_summary(&session, old_leaf.as_deref(), target_id);
-            (old_leaf, entries.into_iter().cloned().collect::<Vec<Entry>>(), ancestor)
+            let (entries, ancestor) = collect_entries_for_branch_summary_at(&session, old_leaf, new_leaf);
+            (
+                old_leaf.map(String::from),
+                new_leaf.map(String::from),
+                editor_text,
+                entries.into_iter().cloned().collect::<Vec<Entry>>(),
+                ancestor,
+            )
         };
         let model = self.model();
         if options.summarize && model.is_none() {
             anyhow::bail!("No model available for summarization");
         }
-        let cancel = CancellationToken::new();
-        lock(&self.state).branch_summary = Some(cancel.clone());
-        self.notify_idle();
         let mut options = options;
         let hooked = self
-            .before_tree(target_id, old_leaf.as_deref(), common_ancestor.as_deref(), &entries, &mut options, &cancel)
+            .before_tree(
+                target_id,
+                old_leaf.as_deref(),
+                common_ancestor.as_deref(),
+                &entries,
+                &mut options,
+                &reservation.cancel,
+            )
             .await;
         let from_extension = matches!(hooked, BeforeTree::Summary(_));
         let summary = match hooked {
             BeforeTree::Cancelled => Ok(Some(Err(NavigateTreeResult { cancelled: true, ..Default::default() }))),
             BeforeTree::Summary(summary) => Ok(Some(Ok(*summary))),
             BeforeTree::Continue => match (options.summarize && !entries.is_empty(), model) {
-                (true, Some(model)) => self.branch_summary(&entries, &model, &options, cancel).await,
+                (true, Some(model)) => {
+                    self.branch_summary(&entries, &model, &options, reservation.cancel.clone()).await
+                }
                 _ => Ok(None),
             },
         };
-        lock(&self.state).branch_summary = None;
-        self.notify_idle();
         let summary = match summary {
             Ok(Some(Ok(summary))) => Some(summary),
             Ok(Some(Err(aborted))) => return Ok(aborted),
@@ -153,13 +187,14 @@ impl AgentSession {
             Err(error) => return Err(error),
         };
         let summarized = summary.is_some();
-        let result = self.apply_navigation(target_id, summary, options.label.as_deref(), from_extension)?;
+        let summary_entry_id =
+            self.apply_navigation(target_id, new_leaf.as_deref(), summary, options.label.as_deref(), from_extension)?;
         self.refresh_context();
         self.restore_tools_from_transcript(&[]);
         if let Some(runner) = self.extension_runner() {
             let (new_leaf, summary_entry) = {
                 let session = self.session_manager();
-                let entry = result.summary_entry_id.as_deref().and_then(|id| session.get_entry(id));
+                let entry = summary_entry_id.as_deref().and_then(|id| session.get_entry(id));
                 (session.leaf_id().map(String::from), entry.map(|entry| Value::Object(entry.raw().clone())))
             };
             let mut event = json!({"type": "session_tree", "newLeafId": new_leaf, "oldLeafId": old_leaf});
@@ -169,9 +204,10 @@ impl AgentSession {
             if summarized {
                 event["fromExtension"] = json!(from_extension);
             }
+            drop(reservation);
             runner.emit(event).await;
         }
-        Ok(result)
+        Ok(NavigateTreeResult { editor_text, summary_entry_id, ..Default::default() })
     }
 
     /// `session_before_tree`: cancel, a summary, or changed instructions and label.
@@ -254,35 +290,24 @@ impl AgentSession {
     fn apply_navigation(
         &self,
         target_id: &str,
+        new_leaf: Option<&str>,
         summary: Option<PendingSummary>,
         label: Option<&str>,
         from_extension: bool,
-    ) -> anyhow::Result<NavigateTreeResult> {
+    ) -> anyhow::Result<Option<String>> {
         let mut session = self.session_manager();
-        let target =
-            session.get_entry(target_id).cloned().ok_or_else(|| anyhow::anyhow!("Entry {target_id} not found"))?;
-        let (new_leaf, editor_text) = match target.data() {
-            EntryData::Message(Message::User(user)) => {
-                (target.parent_id().map(String::from), Some(user_content_text(&user.content, "")))
-            }
-            EntryData::CustomMessage(custom) => {
-                (target.parent_id().map(String::from), Some(user_content_text(&custom.content, "")))
-            }
-            _ => (Some(target_id.to_string()), None),
-        };
         let label = label.filter(|label| !label.is_empty());
         let mut summary_entry_id = None;
         match summary {
             Some((text, details, usage)) => {
-                let id =
-                    session.branch_with_summary(new_leaf.as_deref(), &text, details, Some(from_extension), usage)?;
+                let id = session.branch_with_summary(new_leaf, &text, details, Some(from_extension), usage)?;
                 if let Some(label) = label {
                     session.append_label_change(&id, Some(label))?;
                 }
                 summary_entry_id = Some(id);
             }
             None => {
-                match &new_leaf {
+                match new_leaf {
                     Some(id) => session.branch(id)?,
                     None => session.reset_leaf(),
                 }
@@ -291,7 +316,7 @@ impl AgentSession {
                 }
             }
         }
-        Ok(NavigateTreeResult { editor_text, cancelled: false, aborted: false, summary_entry_id })
+        Ok(summary_entry_id)
     }
 
     /// Cancel a running branch summary.
@@ -444,8 +469,12 @@ impl AgentSession {
     pub async fn reload_resources(&self) -> Vec<super::RuntimeDiagnostic> {
         let previous_defaults = self.current_default_tools();
         self.settings().reload();
+        let package_trust = self.services().resources().recheck_project_trust(self.settings());
         let mut options = self.reload_options();
-        let diagnostics = super::services::resolve_loader_packages(&mut options, self.settings()).await;
+        let mut diagnostics = super::services::resolve_loader_packages(&mut options, self.settings()).await;
+        if let Err(error) = package_trust {
+            diagnostics.push(super::RuntimeDiagnostic::warning(format!("Project trust: {error:#}")));
+        }
         self.reload_with_options(options, &previous_defaults);
         diagnostics
     }

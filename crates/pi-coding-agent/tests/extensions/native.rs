@@ -626,6 +626,26 @@ async fn the_footer_poll_needs_a_subscriber_and_stops_on_shutdown() {
     late.await.unwrap();
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn shutdown_waits_for_the_reply_then_the_child_exits() {
+    let dir = tempfile::tempdir().unwrap();
+    let lifecycle = dir.path().join("lifecycle.log");
+    let ui = Arc::new(NativeUi::default());
+    let h = native_in(
+        Setup::default(),
+        &[("NATIVE_LIFECYCLE_LOG", lifecycle.to_str().unwrap())],
+        ExtensionMode::Tui,
+        ui,
+        false,
+    )
+    .await;
+
+    h.runner.emit(json!({"type": "session_shutdown", "reason": "quit"})).await;
+    eventually(|| std::fs::read_to_string(&lifecycle).is_ok_and(|log| log.ends_with("process-exit\n"))).await;
+    assert_eq!(std::fs::read_to_string(lifecycle).unwrap(), "shutdown-reply\nexit\nprocess-exit\n");
+    assert!(h.errors().is_empty(), "{:?}", h.errors());
+}
+
 const STREAM: &str = concat!(
     "data: {\"id\":\"r1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"mock answer\"},\"finish_reason\":null}]}\n\n",
     "data: {\"id\":\"r1\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",

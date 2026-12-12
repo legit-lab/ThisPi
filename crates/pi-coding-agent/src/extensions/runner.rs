@@ -7,10 +7,12 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 
+#[cfg(feature = "compatibility")]
 use futures::future::BoxFuture;
 use pi_agent::{ToolContext, ToolUpdateCallback};
 use pi_ai::{ApiProvider, EventSender};
-use pi_js::{HostFunction, HostValue, JsBackend, JsError, JsHandle, JsRef, JsRuntime, JsRuntimeOptions};
+#[cfg(feature = "compatibility")]
+use pi_js::{HostFunction, JsBackend, JsHandle, JsRef, JsRuntime, JsRuntimeOptions};
 use pi_mcp::McpServerRegistry;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
@@ -19,7 +21,12 @@ use tokio_util::sync::CancellationToken;
 use super::backend::ExtensionRuntime;
 use super::inline::InlineExtension;
 use super::login_bridge::LoginRequest;
+use super::native_host::NativeHost;
 use super::registry::Registry;
+use super::values::HostError as JsError;
+#[cfg(feature = "compatibility")]
+use super::values::HostValue;
+#[cfg(feature = "compatibility")]
 use super::{modules, ops};
 use crate::agent_session::{AgentSession, AgentSessionRuntime, ModelRuntime, lock};
 use crate::extension_ui::{ExtensionMode, ExtensionUi, NoOpExtensionUi};
@@ -76,12 +83,19 @@ pub(crate) type DataFn = Arc<dyn Fn(&str) + Send + Sync>;
 /// factory group (0 for the runner's own extensions) and name.
 pub(crate) type ReplacedApi = (Option<Arc<dyn ApiProvider>>, Option<(u64, String)>);
 
-/// One loaded set of extensions. Always held in an `Arc`.
-pub struct ExtensionRunner {
+#[cfg(feature = "compatibility")]
+struct Compatibility {
     js: JsHandle,
     runtime: Mutex<Option<JsRuntime>>,
     host: OnceLock<JsRef>,
     backend: JsBackend,
+}
+
+/// One loaded set of extensions. Always held in an `Arc`.
+pub struct ExtensionRunner {
+    #[cfg(feature = "compatibility")]
+    compatibility: Option<Compatibility>,
+    pub(super) native_host: NativeHost,
     /// The `--extension-runtime` choice, passed on to the runner a reload starts.
     requested_runtime: OnceLock<ExtensionRuntime>,
     /// The mode the session binds later; `config.info` reports it while extensions load.
@@ -91,10 +105,14 @@ pub struct ExtensionRunner {
     pub(crate) registry: RwLock<Registry>,
     session: RwLock<Weak<AgentSession>>,
     pub(crate) targets: Mutex<HashMap<u64, Weak<AgentSession>>>,
+    #[cfg(feature = "compatibility")]
     pub(crate) sdk: super::ops_sdk::SdkState,
+    #[cfg(feature = "compatibility")]
     pub(crate) resources: Mutex<super::ops_sdk_resources::ResourcesState>,
     /// Set for the child host of an SDK `DefaultResourceLoader`.
+    #[cfg(feature = "compatibility")]
     pub(crate) parent: OnceLock<super::ops_sdk_resources::ParentLink>,
+    #[cfg(feature = "compatibility")]
     pub(crate) model_runtimes: super::ops_sdk_model_runtime::ModelRuntimes,
     bindings: RwLock<ExtensionBindings>,
     ids: AtomicU64,
@@ -113,6 +131,7 @@ pub struct ExtensionRunner {
     /// APIs this runner replaced: the replaced implementation and the owning provider.
     pub(crate) apis: Mutex<HashMap<String, ReplacedApi>>,
     pub(crate) logins: Mutex<HashMap<u64, mpsc::UnboundedSender<LoginRequest>>>,
+    #[cfg(feature = "compatibility")]
     pub(crate) native: super::native_provider::NativeState,
     pub(crate) virtual_models: Mutex<Vec<(String, String)>>,
     pub(crate) inline: Mutex<Vec<Arc<dyn InlineExtension>>>,
@@ -120,6 +139,7 @@ pub struct ExtensionRunner {
     pub(crate) tool_paths: Mutex<std::collections::BTreeSet<String>>,
     /// Watchers of signal ids handed to JavaScript, stopped on release.
     watchers: Mutex<HashMap<u64, CancellationToken>>,
+    native_signals: Mutex<HashMap<u64, CancellationToken>>,
     load_errors: Mutex<Vec<ExtensionLoadError>>,
     pub(crate) terminal_input: AtomicBool,
     stale: AtomicBool,
@@ -136,12 +156,19 @@ impl std::fmt::Debug for ExtensionRunner {
     }
 }
 
+#[cfg(feature = "compatibility")]
 fn js_error(error: JsError) -> anyhow::Error {
     anyhow::anyhow!(error.display_with_stack())
 }
 
+#[cfg(feature = "compatibility")]
+fn no_compatibility() -> JsError {
+    JsError::new("This callback requires a running Compatibility host")
+}
+
 impl ExtensionRunner {
     /// Start a JavaScript runtime on `backend` with the host modules; no extension is loaded yet.
+    #[cfg(feature = "compatibility")]
     pub fn start(
         cwd: &Path,
         agent_dir: &Path,
@@ -152,6 +179,7 @@ impl ExtensionRunner {
         Box::pin(async move { Self::start_at(cwd, agent_dir, model_runtime, backend).await })
     }
 
+    #[cfg(feature = "compatibility")]
     async fn start_at(
         cwd: PathBuf,
         agent_dir: PathBuf,
@@ -171,77 +199,115 @@ impl ExtensionRunner {
         let runtime = JsRuntime::new(options).map_err(js_error)?;
         runtime.register_source_files(modules::source_files());
         let js = (*runtime).clone();
-        let runner = Arc::new_cyclic(|weak: &Weak<ExtensionRunner>| {
-            let sync_weak = weak.clone();
-            js.register_host_function(
-                "ext.sync",
-                HostFunction::sync(move |args| match sync_weak.upgrade() {
-                    Some(runner) => ops::dispatch_sync(&runner, args),
-                    None => Err(JsError::new("The extension host has shut down")),
-                }),
-            );
-            let async_weak = weak.clone();
-            js.register_host_function(
-                "ext.async",
-                HostFunction::asynchronous(move |args| {
-                    let runner = async_weak.upgrade();
-                    async move {
-                        match runner {
-                            Some(runner) => ops::dispatch_async(runner, args).await,
-                            None => Err(JsError::new("The extension host has shut down")),
-                        }
+        let compatibility = Compatibility { js, runtime: Mutex::new(Some(runtime)), host: OnceLock::new(), backend };
+        let runner = Self::new(cwd, agent_dir, model_runtime, Some(compatibility));
+        let sync_weak = runner.weak();
+        let js = runner.js().map_err(js_error)?;
+        js.register_host_function(
+            "ext.sync",
+            HostFunction::sync(move |args| match sync_weak.upgrade() {
+                Some(runner) => ops::dispatch_sync(&runner, args),
+                None => Err(JsError::new("The extension host has shut down")),
+            }),
+        );
+        let async_weak = runner.weak();
+        js.register_host_function(
+            "ext.async",
+            HostFunction::asynchronous(move |args| {
+                let runner = async_weak.upgrade();
+                async move {
+                    match runner {
+                        Some(runner) => ops::dispatch_async(runner, args).await,
+                        None => Err(JsError::new("The extension host has shut down")),
                     }
-                }),
-            );
-            ExtensionRunner {
-                js: js.clone(),
-                runtime: Mutex::new(Some(runtime)),
-                host: OnceLock::new(),
-                backend,
-                requested_runtime: OnceLock::new(),
-                load_mode: OnceLock::new(),
-                cwd: cwd.clone(),
-                agent_dir,
-                registry: RwLock::default(),
-                session: RwLock::new(Weak::new()),
-                targets: Mutex::default(),
-                sdk: Default::default(),
-                resources: Mutex::default(),
-                parent: OnceLock::new(),
-                model_runtimes: Default::default(),
-                bindings: RwLock::default(),
-                ids: AtomicU64::new(1),
-                signals: Mutex::default(),
-                updates: Mutex::default(),
-                sinks: Mutex::default(),
-                custom_done: Mutex::default(),
-                data: Mutex::default(),
-                nested: Mutex::default(),
-                mcp: McpServerRegistry::new(),
-                model_runtime,
-                selected_runtime: OnceLock::new(),
-                providers: Mutex::default(),
-                apis: Mutex::default(),
-                logins: Mutex::default(),
-                native: Default::default(),
-                virtual_models: Mutex::default(),
-                inline: Mutex::default(),
-                tool_paths: Mutex::default(),
-                watchers: Mutex::default(),
-                load_errors: Mutex::default(),
-                terminal_input: AtomicBool::new(false),
-                stale: AtomicBool::new(false),
-                detached: OnceLock::new(),
-                notifying: AtomicBool::new(false),
-                weak: weak.clone(),
-            }
-        });
-        let module = runner.js.import(modules::host_specifier()).await.map_err(js_error)?;
-        let config = json!({ "cwd": cwd.display().to_string() });
+                }
+            }),
+        );
+        let module = js.import(modules::host_specifier()).await.map_err(js_error)?;
+        let config = json!({ "cwd": runner.cwd.display().to_string() });
         let host = module.call_method_ref("createHost", vec![config.into()]).await.map_err(js_error)?;
-        let _ = runner.host.set(host);
-        runner.watch_mcp_servers();
+        if let Some(compatibility) = &runner.compatibility {
+            let _previous = compatibility.host.set(host);
+        }
         Ok(runner)
+    }
+
+    pub(crate) fn start_native(cwd: &Path, agent_dir: &Path, model_runtime: Arc<ModelRuntime>) -> Arc<Self> {
+        Self::new(
+            cwd.to_path_buf(),
+            agent_dir.to_path_buf(),
+            model_runtime,
+            #[cfg(feature = "compatibility")]
+            None,
+        )
+    }
+
+    fn new(
+        cwd: PathBuf,
+        agent_dir: PathBuf,
+        model_runtime: Arc<ModelRuntime>,
+        #[cfg(feature = "compatibility")] compatibility: Option<Compatibility>,
+    ) -> Arc<Self> {
+        let runner = Arc::new_cyclic(|weak| Self {
+            #[cfg(feature = "compatibility")]
+            compatibility,
+            native_host: Default::default(),
+            requested_runtime: OnceLock::new(),
+            load_mode: OnceLock::new(),
+            cwd,
+            agent_dir,
+            registry: RwLock::default(),
+            session: RwLock::new(Weak::new()),
+            targets: Mutex::default(),
+            #[cfg(feature = "compatibility")]
+            sdk: Default::default(),
+            #[cfg(feature = "compatibility")]
+            resources: Mutex::default(),
+            #[cfg(feature = "compatibility")]
+            parent: OnceLock::new(),
+            #[cfg(feature = "compatibility")]
+            model_runtimes: Default::default(),
+            bindings: RwLock::default(),
+            ids: AtomicU64::new(1),
+            signals: Mutex::default(),
+            updates: Mutex::default(),
+            sinks: Mutex::default(),
+            custom_done: Mutex::default(),
+            data: Mutex::default(),
+            nested: Mutex::default(),
+            mcp: McpServerRegistry::new(),
+            model_runtime,
+            selected_runtime: OnceLock::new(),
+            providers: Mutex::default(),
+            apis: Mutex::default(),
+            logins: Mutex::default(),
+            #[cfg(feature = "compatibility")]
+            native: Default::default(),
+            virtual_models: Mutex::default(),
+            inline: Mutex::default(),
+            tool_paths: Mutex::default(),
+            watchers: Mutex::default(),
+            native_signals: Mutex::default(),
+            load_errors: Mutex::default(),
+            terminal_input: AtomicBool::new(false),
+            stale: AtomicBool::new(false),
+            detached: OnceLock::new(),
+            notifying: AtomicBool::new(false),
+            weak: weak.clone(),
+        });
+        runner.watch_mcp_servers();
+        runner
+    }
+
+    pub(crate) fn is_native(&self) -> bool {
+        #[cfg(feature = "compatibility")]
+        {
+            self.compatibility.is_none()
+        }
+        #[cfg(not(feature = "compatibility"))]
+        {
+            true
+        }
     }
 
     pub(crate) fn weak(&self) -> Weak<Self> {
@@ -254,6 +320,7 @@ impl ExtensionRunner {
     }
 
     /// Use `runtime` from now on; `false` when a runtime was already selected.
+    #[cfg(feature = "compatibility")]
     pub(crate) fn select_model_runtime(&self, runtime: Arc<ModelRuntime>) -> bool {
         self.selected_runtime.set(runtime).is_ok()
     }
@@ -263,8 +330,9 @@ impl ExtensionRunner {
     }
 
     /// The engine running this runner's extensions, after any fallback to QuickJS.
-    pub fn backend(&self) -> &JsBackend {
-        &self.backend
+    #[cfg(feature = "compatibility")]
+    pub fn backend(&self) -> Option<&JsBackend> {
+        self.compatibility.as_ref().map(|compatibility| &compatibility.backend)
     }
 
     pub(crate) fn requested_runtime(&self) -> Option<ExtensionRuntime> {
@@ -291,12 +359,14 @@ impl ExtensionRunner {
         &self.agent_dir
     }
 
-    pub(crate) fn js(&self) -> &JsHandle {
-        &self.js
+    #[cfg(feature = "compatibility")]
+    pub(crate) fn js(&self) -> Result<&JsHandle, JsError> {
+        self.compatibility.as_ref().map(|state| &state.js).ok_or_else(no_compatibility)
     }
 
-    pub(crate) fn host(&self) -> &JsRef {
-        self.host.get().expect("the host object is created in start()")
+    #[cfg(feature = "compatibility")]
+    pub(crate) fn host(&self) -> Result<&JsRef, JsError> {
+        self.compatibility.as_ref().and_then(|state| state.host.get()).ok_or_else(no_compatibility)
     }
 
     pub(crate) fn next_id(&self) -> u64 {
@@ -304,13 +374,38 @@ impl ExtensionRunner {
     }
 
     /// Call a method of the JavaScript host object.
+    #[cfg(feature = "compatibility")]
     pub(crate) async fn call(&self, method: &str, args: Vec<HostValue>) -> Result<HostValue, JsError> {
-        self.host().call_method(method, args).await
+        self.host()?.call_method(method, args).await
     }
 
     pub(crate) async fn call_json(&self, method: &str, args: Vec<Value>) -> Result<Value, JsError> {
-        let args = args.into_iter().map(HostValue::Json).collect();
-        Ok(self.call(method, args).await?.into_json())
+        #[cfg(feature = "compatibility")]
+        if !self.is_native() {
+            return self.call(method, args.into_iter().map(HostValue::Json).collect()).await.map(HostValue::into_json);
+        }
+        self.native_host.call(self, method, args).await
+    }
+
+    pub(crate) fn blocking_call_json(
+        &self,
+        method: &str,
+        args: Vec<Value>,
+        limit: std::time::Duration,
+    ) -> Result<Value, JsError> {
+        #[cfg(feature = "compatibility")]
+        if !self.is_native() {
+            let args = args.into_iter().map(HostValue::Json).collect();
+            return self.host()?.blocking_call_method_within(method, args, limit).map(HostValue::into_json);
+        }
+        let call = async { tokio::time::timeout(limit, self.call_json(method, args)).await };
+        let result = match tokio::runtime::Handle::try_current() {
+            Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
+                Some(tokio::task::block_in_place(|| handle.block_on(call)))
+            }
+            _ => super::ops_session::block_on_fresh(call),
+        };
+        result.and_then(Result::ok).ok_or_else(|| JsError::new(format!("{method} timed out")))?
     }
 
     /// Call a provider or virtual model callback of SDK factory group `group` (0: this runner's own).
@@ -324,19 +419,28 @@ impl ExtensionRunner {
 
     /// Load extension files in order. Failures are kept as [`Self::load_errors`].
     pub async fn load_entries(&self, entries: &[super::loader::LoadEntry]) {
-        let entries: Vec<Value> = entries.iter().map(super::loader::LoadEntry::to_json).collect();
-        let errors = match self.call_json("load", vec![Value::Array(entries)]).await {
-            Ok(Value::Array(errors)) => errors
-                .iter()
-                .map(|error| ExtensionLoadError {
-                    path: error["path"].as_str().unwrap_or_default().to_string(),
-                    error: error["error"].as_str().unwrap_or_default().to_string(),
-                })
-                .collect(),
-            Ok(_) => Vec::new(),
-            Err(error) => vec![ExtensionLoadError { path: "<runtime>".into(), error: error.display_with_stack() }],
-        };
-        lock(&self.load_errors).extend(errors);
+        if self.is_native() {
+            let errors = self.native_host.load(self, entries).await;
+            lock(&self.load_errors).extend(errors);
+            #[cfg(feature = "compatibility")]
+            return;
+        }
+        #[cfg(feature = "compatibility")]
+        {
+            let entries: Vec<Value> = entries.iter().map(super::loader::LoadEntry::to_json).collect();
+            let errors = match self.call_json("load", vec![Value::Array(entries)]).await {
+                Ok(Value::Array(errors)) => errors
+                    .iter()
+                    .map(|error| ExtensionLoadError {
+                        path: error["path"].as_str().unwrap_or_default().to_string(),
+                        error: error["error"].as_str().unwrap_or_default().to_string(),
+                    })
+                    .collect(),
+                Ok(_) => Vec::new(),
+                Err(error) => vec![ExtensionLoadError { path: "<runtime>".into(), error: error.display_with_stack() }],
+            };
+            lock(&self.load_errors).extend(errors);
+        }
     }
 
     pub fn load_errors(&self) -> Vec<ExtensionLoadError> {
@@ -406,6 +510,10 @@ impl ExtensionRunner {
     /// A token id JavaScript sees as an `AbortSignal`, aborted when `token` is cancelled.
     pub(crate) fn signal_for(&self, token: &CancellationToken) -> u64 {
         let id = self.next_id();
+        if self.is_native() {
+            lock(&self.native_signals).insert(id, token.clone());
+            return id;
+        }
         let released = CancellationToken::new();
         lock(&self.watchers).insert(id, released.clone());
         let (token, weak) = (token.clone(), self.weak.clone());
@@ -434,10 +542,16 @@ impl ExtensionRunner {
 
     /// Forget a signal id handed to JavaScript once its operation finished.
     pub(crate) fn release_signal(&self, id: u64) {
+        if self.is_native() {
+            lock(&self.native_signals).remove(&id);
+            return;
+        }
         if let Some(watcher) = lock(&self.watchers).remove(&id) {
             watcher.cancel();
         }
-        let host = self.host().clone();
+        #[cfg(feature = "compatibility")]
+        let Ok(host) = self.host().cloned() else { return };
+        #[cfg(feature = "compatibility")]
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             handle.spawn(async move {
                 let _ = host.call_method("releaseSignal", vec![json!(id).into()]).await;
@@ -450,18 +564,24 @@ impl ExtensionRunner {
         id.and_then(|id| lock(&self.signals).get(&id).cloned()).unwrap_or_default()
     }
 
+    pub(super) fn native_signal(&self, id: Option<u64>) -> CancellationToken {
+        id.and_then(|id| lock(&self.native_signals).get(&id).cloned()).unwrap_or_default()
+    }
+
     /// Stop the JavaScript runtime and restore the APIs it replaced. Pending calls fail.
     pub fn shutdown(&self) {
-        self.sdk.shutdown();
-        super::ops_sdk_resources::shutdown(self);
+        self.native_host.close();
+        #[cfg(feature = "compatibility")]
+        if let Some(compatibility) = &self.compatibility {
+            self.sdk.shutdown();
+            super::ops_sdk_resources::shutdown(self);
+            if let Some(runtime) = lock(&compatibility.runtime).take() {
+                std::thread::spawn(move || drop(runtime));
+            }
+        }
         self.restore_apis();
         for (_, watcher) in lock(&self.watchers).drain() {
             watcher.cancel();
-        }
-        let runtime = lock(&self.runtime).take();
-        // Dropping the runtime joins its thread, which must not be this one.
-        if let Some(runtime) = runtime {
-            std::thread::spawn(move || drop(runtime));
         }
     }
 }

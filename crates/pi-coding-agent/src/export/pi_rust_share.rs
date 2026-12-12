@@ -1,6 +1,5 @@
-//! The pi-rust.com share service (pi-rust extension): sign-in with the OAuth 2.0 device
-//! authorization grant (RFC 8628), the stored account token, and HTML share uploads.
-//! `PI_SHARE_URL` replaces the `https://pi-rust.com` origin.
+//! Session sharing through a compatible service configured with `PI_SHARE_URL`. Sign-in uses
+//! the OAuth 2.0 device authorization grant (RFC 8628) and stores an account token for HTML uploads.
 
 use std::path::{Path, PathBuf};
 
@@ -15,28 +14,27 @@ use crate::platform::{VERSION, pi_user_agent};
 use crate::settings::schema::{SessionShareExpiry, SessionShareVisibility};
 
 pub const ENV_SHARE_URL: &str = "PI_SHARE_URL";
-pub const DEFAULT_SHARE_URL: &str = "https://pi-rust.com";
+pub const SHARE_URL_REQUIRED: &str =
+    "Session upload requires a valid PI_SHARE_URL. Choose Radius or GitHub Gist in /settings, or use /export.";
 /// The account file in the agent dir; separate from `auth.json`, which holds model providers.
 pub const ACCOUNT_FILE: &str = "pi-rust-account.json";
 /// The service name shown to users, for example in `/logout`.
-pub const ACCOUNT_LABEL: &str = "pi-rust.com";
+pub const ACCOUNT_LABEL: &str = "Share service";
 /// The largest HTML export the service accepts.
 pub const MAX_SHARE_BYTES: usize = 25 * 1024 * 1024;
 
 const CLIENT_ID: &str = "pi-cli";
 const SCOPE: &str = "share";
 const DEVICE_CODE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
-const EXPIRED: &str = "The pi-rust.com sign-in code expired. Run /share again to get a new code.";
+const EXPIRED: &str = "The share service sign-in code expired. Run /share again to get a new code.";
 const REVOKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// The share service origin, honoring `PI_SHARE_URL`.
-pub fn share_url() -> String {
-    pi_ai::env::process_env_value(ENV_SHARE_URL)
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or_else(|| DEFAULT_SHARE_URL.to_string())
+/// The share service explicitly configured through `PI_SHARE_URL`.
+pub fn share_url() -> Option<String> {
+    pi_ai::env::process_env_value(ENV_SHARE_URL).map(|value| value.trim().to_string()).filter(|value| is_web_url(value))
 }
 
-/// A signed-in pi-rust.com account. The token is never printed.
+/// An account for the configured share service. The token is never printed.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PiRustAccount {
     pub origin: String,
@@ -61,7 +59,7 @@ impl PiRustAccount {
         self.origin.trim_end_matches('/') == origin.trim_end_matches('/')
     }
 
-    /// `pi-rust.com`, or `pi-rust.com (<email>)`.
+    /// The share account label, with the email when available.
     pub fn label(&self) -> String {
         match &self.email {
             Some(email) => format!("{ACCOUNT_LABEL} ({email})"),
@@ -129,9 +127,9 @@ impl std::fmt::Display for PiRustError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Cancelled => f.write_str("Share cancelled"),
-            Self::Unauthorized => f.write_str(
-                "Your pi-rust.com sign-in is no longer valid, so pi removed it. Run /share again to sign in.",
-            ),
+            Self::Unauthorized => {
+                f.write_str("Your share service sign-in is no longer valid. Run /share again to sign in.")
+            }
             Self::Failed(message) => f.write_str(message),
         }
     }
@@ -180,7 +178,7 @@ impl DeviceAuthorization {
 }
 
 fn is_web_url(value: &str) -> bool {
-    reqwest::Url::parse(value).is_ok_and(|url| matches!(url.scheme(), "http" | "https"))
+    reqwest::Url::parse(value).is_ok_and(|url| matches!(url.scheme(), "http" | "https") && url.has_host())
 }
 
 /// An access token and the account email from the token endpoint.
@@ -221,8 +219,8 @@ impl ShareOptions {
             SessionShareExpiry::Week => Some("Expires in 7 days."),
             SessionShareExpiry::Month => Some("Expires in 30 days."),
         };
-        let private = (self.visibility == SessionShareVisibility::Private)
-            .then_some("Only you can open it, signed in to pi-rust.com.");
+        let private =
+            (self.visibility == SessionShareVisibility::Private).then_some("Only you can open it when signed in.");
         let parts: Vec<&str> = expiry.into_iter().chain(private).collect();
         (!parts.is_empty()).then(|| parts.join(" "))
     }
@@ -231,11 +229,11 @@ impl ShareOptions {
 fn endpoint(origin: &str, path: &str) -> Result<reqwest::Url, PiRustError> {
     reqwest::Url::parse(origin)
         .and_then(|base| base.join(path))
-        .map_err(|error| PiRustError::Failed(format!("Invalid pi-rust.com share URL {origin:?}: {error}")))
+        .map_err(|error| PiRustError::Failed(format!("Invalid share service URL {origin:?}: {error}")))
 }
 
 fn network_error(error: reqwest::Error) -> PiRustError {
-    PiRustError::Failed(format!("Could not reach pi-rust.com: {error}"))
+    PiRustError::Failed(format!("Could not reach the share service: {error}"))
 }
 
 async fn send(request: reqwest::RequestBuilder, cancel: &CancellationToken) -> Result<Response, PiRustError> {
@@ -277,11 +275,13 @@ pub async fn start_device_authorization(
     let (status, json) = read_json(send(request, cancel).await?, cancel).await?;
     if !status.is_success() {
         let reason = service_reason(status, json.as_ref());
-        return Err(PiRustError::Failed(format!("pi-rust.com sign-in failed: {reason}")));
+        return Err(PiRustError::Failed(format!("Share service sign-in failed: {reason}")));
     }
     json.and_then(|json| serde_json::from_value::<DeviceAuthorization>(json).ok())
         .filter(|device| !device.device_code.is_empty() && is_web_url(&device.verification_uri))
-        .ok_or_else(|| PiRustError::Failed("pi-rust.com sign-in failed: invalid device authorization response".into()))
+        .ok_or_else(|| {
+            PiRustError::Failed("Share service sign-in failed: invalid device authorization response".into())
+        })
 }
 
 /// One token request.
@@ -299,15 +299,15 @@ async fn request_token(
         let email = field(json.as_ref(), "/account/email").map(str::to_string);
         return match token {
             Some(token) => Ok(DevicePoll::Complete(TokenGrant { access_token: token.to_string(), email })),
-            None => Err(PiRustError::Failed("pi-rust.com sign-in failed: the token response has no token".into())),
+            None => Err(PiRustError::Failed("Share service sign-in failed: the token response has no token".into())),
         };
     }
     Ok(match field(json.as_ref(), "/error") {
         Some("authorization_pending") => DevicePoll::Pending,
         Some("slow_down") => DevicePoll::SlowDown { interval_seconds: None },
-        Some("access_denied") => DevicePoll::Failed("pi-rust.com sign-in was denied.".into()),
+        Some("access_denied") => DevicePoll::Failed("Share service sign-in was denied.".into()),
         Some("expired_token") => DevicePoll::Failed(EXPIRED.into()),
-        _ => DevicePoll::Failed(format!("pi-rust.com sign-in failed: {}", service_reason(status, json.as_ref()))),
+        _ => DevicePoll::Failed(format!("Share service sign-in failed: {}", service_reason(status, json.as_ref()))),
     })
 }
 
@@ -344,7 +344,7 @@ pub async fn fetch_account_email(
         StatusCode::UNAUTHORIZED => Err(PiRustError::Unauthorized),
         status if status.is_success() => Ok(field(json.as_ref(), "/account/email").map(str::to_string)),
         status => Err(PiRustError::Failed(format!(
-            "Could not read the pi-rust.com account: {}",
+            "Could not read the share service account: {}",
             service_reason(status, json.as_ref())
         ))),
     }
@@ -385,9 +385,22 @@ pub async fn revoke_token(client: &reqwest::Client, account: &PiRustAccount) -> 
         return Ok(());
     }
     Err(PiRustError::Failed(format!(
-        "Could not revoke the pi-rust.com token: {}",
+        "Could not revoke the share service token: {}",
         service_reason(status, json.as_ref())
     )))
+}
+
+/// Revokes a saved token only when its service is still configured.
+pub(crate) async fn revoke_token_for(
+    client: &reqwest::Client,
+    account: &PiRustAccount,
+    configured_origin: Option<&str>,
+) -> Result<bool, PiRustError> {
+    if !configured_origin.is_some_and(|origin| account.is_for(origin)) {
+        return Ok(false);
+    }
+    revoke_token(client, account).await?;
+    Ok(true)
 }
 
 /// Uploads an HTML export as a share: `POST /v1/shares?title=<title>`.
@@ -399,7 +412,7 @@ pub async fn upload_share(
     html: Vec<u8>,
     cancel: &CancellationToken,
 ) -> Result<PiRustShare, PiRustError> {
-    let failed = |reason: String| PiRustError::Failed(format!("Failed to share on pi-rust.com: {reason}"));
+    let failed = |reason: String| PiRustError::Failed(format!("Failed to upload session share: {reason}"));
     if html.len() > MAX_SHARE_BYTES {
         let mib = html.len() as f64 / (1024.0 * 1024.0);
         return Err(failed(format!("the session export is {mib:.1} MiB, more than the 25 MiB limit")));

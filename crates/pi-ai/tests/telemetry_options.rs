@@ -119,6 +119,6 @@ async fn survives_image_dispatch() {
     let request =
         RequestOptions { api_key: Some("key".into()), telemetry: Some(telemetry.clone()), ..RequestOptions::default() };
     let context = ImagesContext { input: vec![pi_ai::ContentBlock::text("circle")] };
-    pi_ai::generate_images(&model, &context, ImagesOptions { request, metadata: None }).await;
+    pi_ai::generate_images(&model, &context, ImagesOptions { request, ..ImagesOptions::default() }).await;
     all_match(&observed, &telemetry, 1);
 }

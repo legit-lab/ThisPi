@@ -3,13 +3,18 @@ use tokio_util::sync::CancellationToken;
 
 use super::*;
 use crate::platform::test_http::{TestReply, TestServer, client};
-use crate::update::{GITHUB_REPO, ReleaseSource};
+use crate::update::ReleaseSource;
 
 fn options(server: &TestServer, dir: &Path, cargo_home: &Path) -> SelfUpdateOptions {
     let executable = dir.join("pi");
     std::fs::write(&executable, b"binary").unwrap();
     SelfUpdateOptions {
-        source: ReleaseSource { api_url: server.url.clone(), repo: GITHUB_REPO.into(), client: client(), token: None },
+        source: ReleaseSource {
+            api_url: server.url.clone(),
+            repo: "fixtures/ThisPi".into(),
+            client: client(),
+            token: None,
+        },
         current_version: "1.0.0".into(),
         force: false,
         executable,
@@ -29,7 +34,7 @@ async fn run(options: &SelfUpdateOptions) -> (i32, String, String) {
 #[tokio::test]
 async fn self_update_reports_up_to_date_installs_and_refuses_cargo_installs() {
     let server = TestServer::start(|request| match request.path() {
-        "/repos/yannelli/pi-rust/releases/latest" => {
+        "/repos/fixtures/ThisPi/releases/latest" => {
             TestReply::json(&json!({"tag_name": "v1.0.0", "prerelease": false, "assets": []}))
         }
         _ => TestReply::status(404, "{}"),
@@ -50,7 +55,8 @@ async fn self_update_reports_up_to_date_installs_and_refuses_cargo_installs() {
         lines[1],
         format!("pi was installed with cargo. Update it with: {}", crate::update::CARGO_UPDATE_COMMAND)
     );
-    assert!(lines[2].starts_with("Installed at: "));
+    assert!(lines[2].contains("PI_SELF_UPDATE_COMMAND"));
+    assert!(lines[3].starts_with("Installed at: "));
     assert_eq!(server.requests().len(), 1, "cargo installs never ask GitHub");
 }
 

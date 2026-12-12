@@ -1,12 +1,12 @@
 use super::cli::PackageCommandOptions;
 use super::cli_support::Io;
-use super::marketplace::{InstalledPackage, Marketplace, MarketplaceEntry};
+use super::marketplace::{InstalledPackage, Marketplace, MarketplaceCatalog, MarketplaceEntry, validate_name};
 
 pub(super) async fn run(action: &str, args: &[String], options: &PackageCommandOptions, io: &Io) -> i32 {
     let valid = args.len() <= 1 && (action != "info" || args.len() == 1);
     if !valid || args.first().is_some_and(|arg| arg.starts_with('-')) {
         io.error(if action == "info" {
-            "Usage: pi extensions info <name>"
+            "Usage: pi extensions info <name>[@<tag>]"
         } else {
             "Usage: pi extensions search [query]"
         });
@@ -14,7 +14,7 @@ pub(super) async fn run(action: &str, args: &[String], options: &PackageCommandO
     }
     let marketplace = Marketplace::new(
         options.agent_dir.clone(),
-        options.http_client.clone().unwrap_or_else(pi_ai::http::shared_client),
+        options.http_client.clone().unwrap_or_else(pi_ai::http::no_redirect_client),
         options.offline.unwrap_or_else(super::is_offline_mode_enabled),
     );
     match browse(&marketplace, action, args.first().map(String::as_str)).await {
@@ -30,30 +30,59 @@ pub(super) async fn run(action: &str, args: &[String], options: &PackageCommandO
 }
 
 async fn browse(marketplace: &Marketplace, action: &str, query: Option<&str>) -> anyhow::Result<String> {
-    let catalog = marketplace.browse(None).await?;
-    let index = catalog.index;
-    let installed = catalog.installed;
+    let query = query.unwrap_or_default();
     if action == "info" {
-        let name = query.unwrap_or_default().strip_prefix("marketplace:").unwrap_or(query.unwrap_or_default());
-        let entry = index
-            .extensions
-            .iter()
-            .find(|entry| entry.name == name)
-            .ok_or_else(|| anyhow::anyhow!("Marketplace extension not found: {name}"))?;
-        return Ok(format!(
-            "{} ({})\n{}\nVersion: {}\nRelease: {}\nInstalled: {}\nPlatforms: {}\nTags: {}\nInstall: pi install marketplace:{}",
-            entry.display_name,
-            entry.name,
-            entry.description,
-            entry.version,
-            index.tag,
-            installed.iter().find(|package| package.name == entry.name).map_or("no", |package| package.tag.as_str()),
-            entry.platforms.join(", "),
-            entry.tags.join(", "),
-            entry.name
-        ));
+        let spec = query.strip_prefix("marketplace:").unwrap_or(query);
+        let (name, tag) = spec.split_once('@').map_or((spec, None), |(name, tag)| (name, Some(tag)));
+        validate_name("extension", name)?;
+        return render_info(&marketplace.browse(tag).await?, name, tag);
     }
-    Ok(render_search(&index.extensions, &installed, query.unwrap_or_default()))
+    let catalog = marketplace.browse(None).await?;
+    Ok(render_search(&catalog.index.extensions, &catalog.installed, query))
+}
+
+fn render_info(catalog: &MarketplaceCatalog, name: &str, tag: Option<&str>) -> anyhow::Result<String> {
+    let index = &catalog.index;
+    let entry = index.entry(name).ok_or_else(|| anyhow::anyhow!("Marketplace extension not found: {name}"))?;
+    let installed = catalog.installed(name).map_or_else(
+        || "no".to_string(),
+        |package| format!("{} ({})", package.tag, if package.pinned { "pinned" } else { "tracks latest" }),
+    );
+    let available: Vec<_> =
+        entry.platforms.iter().map(String::as_str).filter(|target| index.asset(entry, target).is_some()).collect();
+    let platforms = if available.is_empty() { "none".to_string() } else { available.join(", ") };
+    let host = catalog.target.map_or_else(
+        || "unsupported".to_string(),
+        |target| {
+            let status = if available.contains(&target) { "available" } else { "unavailable" };
+            format!("{target} ({status})")
+        },
+    );
+    let mut lines = vec![
+        format!("{} ({name})", entry.display_name),
+        entry.description.clone(),
+        format!("Version: {}", entry.version),
+        format!("Repository: {}", index.repository),
+    ];
+    if let Some(publisher) = &entry.publisher {
+        lines.push(format!("Publisher: {publisher}"));
+    }
+    lines.extend([
+        format!("Release: {}", index.tag),
+        format!("Protocol: {}", index.protocol_version),
+        format!("Minimum pi version: {}", index.min_pi_version),
+        "Index signature: verified (Ed25519)".to_string(),
+        format!("Installed: {installed}"),
+        format!("Platforms: {platforms}"),
+        format!("This platform: {host}"),
+        format!("Tags: {}", entry.tags.join(", ")),
+    ]);
+    if !index.release_history.is_empty() {
+        lines.push(format!("Release history: {}", index.release_history.join(", ")));
+    }
+    let spec = tag.map_or_else(|| name.to_string(), |tag| format!("{name}@{tag}"));
+    lines.push(format!("Install: pi install marketplace:{spec}"));
+    Ok(lines.join("\n"))
 }
 
 fn render_search(entries: &[MarketplaceEntry], installed: &[InstalledPackage], query: &str) -> String {
@@ -64,6 +93,7 @@ fn render_search(entries: &[MarketplaceEntry], installed: &[InstalledPackage], q
             [&entry.name, &entry.display_name, &entry.description]
                 .into_iter()
                 .chain(entry.tags.iter())
+                .chain(entry.publisher.iter())
                 .any(|text| text.to_lowercase().contains(&query))
         })
         .map(|entry| {
@@ -123,12 +153,48 @@ mod tests {
     fn search_matches_name_description_and_tags() {
         let entries: Vec<MarketplaceEntry> = serde_json::from_value(serde_json::json!([
             {"name":"todo", "displayName":"Todo", "description":"Manage tasks", "version":"1.0.0",
-             "binary":"pi-rust-ext", "args":["todo"], "tags":["productivity"], "platforms":[]}
+             "publisher":"Community", "binary":"pi-rust-ext", "args":["todo"], "tags":["productivity"], "platforms":[]}
         ]))
         .unwrap();
-        for query in ["TODO", "tasks", "PRODUCTIVITY", ""] {
+        for query in ["TODO", "tasks", "PRODUCTIVITY", "community", ""] {
             assert!(render_search(&entries, &[], query).contains("todo (1.0.0)"));
         }
         assert_eq!(render_search(&entries, &[], "unmatched"), "No marketplace extensions found.");
+    }
+
+    #[tokio::test]
+    async fn info_shows_signed_registry_metadata_and_inspects_a_pinned_release() {
+        use crate::packages::marketplace_test_support::MockMarketplace;
+        use serde_json::json;
+
+        let mock = MockMarketplace::start().await;
+        let dir = tempfile::tempdir().unwrap();
+        let marketplace = mock.marketplace(dir.path(), false);
+        mock.publish(&mock.release("v1.0.0", &["todo"], "v1"), false);
+        marketplace.install("todo", Some("v1.0.0")).await.unwrap();
+        let mut latest = mock.release("v2.0.0", &["todo"], "v2");
+        latest["repository"] = json!("community/plugins");
+        latest["extensions"][0]["publisher"] = json!("Community");
+        latest["releaseHistory"] = json!(["v2.0.0", "v1.0.0"]);
+        mock.publish(&latest, true);
+
+        let info = browse(&marketplace, "info", Some("todo")).await.unwrap();
+        for line in [
+            "Repository: community/plugins",
+            "Publisher: Community",
+            "Protocol: 1",
+            "Minimum pi version: 0.1.0",
+            "Index signature: verified (Ed25519)",
+            "Installed: v1.0.0 (pinned)",
+            "Release history: v2.0.0, v1.0.0",
+            "Install: pi install marketplace:todo",
+        ] {
+            assert!(info.lines().any(|actual| actual == line), "{info}");
+        }
+        let host = crate::packages::marketplace::host_target().unwrap();
+        assert!(info.contains(&format!("This platform: {host} (available)")), "{info}");
+        let pinned = browse(&marketplace, "info", Some("marketplace:todo@v1.0.0")).await.unwrap();
+        assert!(pinned.contains("Release: v1.0.0\n"), "{pinned}");
+        assert!(pinned.ends_with("Install: pi install marketplace:todo@v1.0.0"), "{pinned}");
     }
 }

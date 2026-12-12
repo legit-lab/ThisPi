@@ -134,7 +134,7 @@ async fn bind_extensions(runner: &ExtensionRunner, session: &AgentSession, args:
     let mut bindings = ExtensionBindings { mode, ..ExtensionBindings::default() };
     let mut flush = None;
     if let Some(key) = args.json(2).as_u64() {
-        let (relay, on_error) = relay_errors(runner.host().clone(), key);
+        let (relay, on_error) = relay_errors(runner.host()?.clone(), key);
         bindings.on_error = Some(on_error);
         flush = Some(relay.sender.clone());
         if let Some(previous) = lock(&runner.sdk.error_relays).insert(args.u64(0), relay) {
@@ -313,7 +313,7 @@ pub(super) fn control(runner: &ExtensionRunner, session: &Arc<AgentSession>, arg
     }
     Ok(match name.as_str() {
         "subscribe" => {
-            subscribe(runner.host().clone(), &runner.sdk, id, session, args.u64(2));
+            subscribe(runner.host()?.clone(), &runner.sdk, id, session, args.u64(2));
             Value::Null
         }
         "unsubscribe" => {
@@ -325,7 +325,10 @@ pub(super) fn control(runner: &ExtensionRunner, session: &Arc<AgentSession>, arg
             json!({"steering": steering, "followUp": follow_up})
         }
         "setBeforeToolCall" => {
-            let gate = args.json(2).as_u64().map(|key| before_tool_call(runner.host().clone(), key));
+            let gate = match args.json(2).as_u64() {
+                Some(key) => Some(before_tool_call(runner.host()?.clone(), key)),
+                None => None,
+            };
             *lock(&session.sdk_before_tool_call) = gate;
             Value::Null
         }

@@ -24,8 +24,8 @@ pub fn expand_tilde(path: &str) -> PathBuf {
 
 /// `$PI_CODING_AGENT_DIR` or `~/.pi/agent`, with the brand's variable and directory names.
 pub fn agent_dir() -> PathBuf {
-    match std::env::var(agent_dir_env_var()) {
-        Ok(dir) if !dir.is_empty() => expand_tilde(&dir),
+    match pi_ai::env::process_env_value(&agent_dir_env_var()) {
+        Some(dir) if !dir.is_empty() => crate::resources::paths::normalize_path_input(&dir).into(),
         _ => default_agent_dir(&home_dir()),
     }
 }

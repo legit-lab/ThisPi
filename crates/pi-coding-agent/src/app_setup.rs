@@ -10,10 +10,10 @@ use pi_ai::{Model, ModelRegistry, ThinkingLevel};
 use crate::model_resolver::{ModelCatalog, ScopedModel, resolve_cli_model, resolve_model_scope};
 use crate::settings::SettingsManager;
 
-const DOCS_URL: &str = "https://github.com/yannelli/pi-rust";
-
 pub fn provider_login_help() -> String {
-    format!("Use /login to log into a provider via OAuth or API key. See:\n  {DOCS_URL}#providers\n  {DOCS_URL}#models")
+    let hint = "Use /login to log into a provider via OAuth or API key.";
+    crate::update::release::release_repository()
+        .map_or_else(|| hint.to_owned(), |repo| format!("{hint} See https://github.com/{repo}#providers"))
 }
 
 pub fn format_no_models_available_message() -> String {

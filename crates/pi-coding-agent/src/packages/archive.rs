@@ -47,10 +47,37 @@ fn safe_relative(path: &Path) -> Option<PathBuf> {
     (!out.as_os_str().is_empty()).then_some(out)
 }
 
-fn extract_tar_gz(bytes: &[u8], dest: &Path) -> anyhow::Result<()> {
-    let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(bytes));
+const MARKETPLACE_UNPACKED_LIMIT: u64 = 256 * 1024 * 1024;
+const MARKETPLACE_ENTRY_LIMIT: usize = 1_024;
+
+#[derive(Clone, Copy)]
+enum ArchiveBudget {
+    Unrestricted,
+    Marketplace { bytes_left: u64, entries_left: usize },
+}
+
+impl ArchiveBudget {
+    fn charge(&mut self, size: u64) -> anyhow::Result<()> {
+        let Self::Marketplace { bytes_left, entries_left } = self else { return Ok(()) };
+        if size > *bytes_left || *entries_left == 0 {
+            bail!("Marketplace archive exceeds its unpacked size or entry limit");
+        }
+        *bytes_left -= size;
+        *entries_left -= 1;
+        Ok(())
+    }
+}
+
+fn extract_tar_gz(bytes: &[u8], dest: &Path, mut budget: ArchiveBudget) -> anyhow::Result<()> {
+    let decoder = flate2::read::GzDecoder::new(bytes);
+    let limit = match budget {
+        ArchiveBudget::Marketplace { .. } => MARKETPLACE_UNPACKED_LIMIT + 8 * 1024 * 1024,
+        ArchiveBudget::Unrestricted => u64::MAX,
+    };
+    let mut archive = tar::Archive::new(decoder.take(limit));
     for entry in archive.entries()? {
         let mut entry = entry?;
+        budget.charge(entry.size())?;
         let kind = entry.header().entry_type();
         let Some(relative) = safe_relative(&entry.path()?) else { continue };
         let target = dest.join(relative);
@@ -66,10 +93,11 @@ fn extract_tar_gz(bytes: &[u8], dest: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn extract_zip(bytes: &[u8], dest: &Path) -> anyhow::Result<()> {
+fn extract_zip(bytes: &[u8], dest: &Path, mut budget: ArchiveBudget) -> anyhow::Result<()> {
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))?;
     for index in 0..archive.len() {
         let mut file = archive.by_index(index)?;
+        budget.charge(file.size())?;
         if file.is_symlink() {
             continue;
         }
@@ -83,7 +111,18 @@ fn extract_zip(bytes: &[u8], dest: &Path) -> anyhow::Result<()> {
             std::fs::create_dir_all(parent)?;
         }
         let mut content = Vec::new();
-        file.read_to_end(&mut content)?;
+        match budget {
+            ArchiveBudget::Marketplace { .. } => {
+                let size = file.size();
+                (&mut file).take(size + 1).read_to_end(&mut content)?;
+                if content.len() as u64 != size {
+                    bail!("Marketplace ZIP file size does not match its archive header");
+                }
+            }
+            ArchiveBudget::Unrestricted => {
+                file.read_to_end(&mut content)?;
+            }
+        }
         std::fs::write(&target, content)?;
         #[cfg(unix)]
         if let Some(mode) = file.unix_mode() {
@@ -97,6 +136,19 @@ fn extract_zip(bytes: &[u8], dest: &Path) -> anyhow::Result<()> {
 /// Unpack an archive into `dest`. A single top-level directory (`package/` in npm tarballs,
 /// `<repo>-<ref>/` in forge archives) becomes the package root.
 pub(crate) fn extract_archive(bytes: &[u8], format: ArchiveFormat, dest: &Path) -> anyhow::Result<()> {
+    extract_with_budget(bytes, format, dest, ArchiveBudget::Unrestricted)
+}
+
+pub(super) fn extract_marketplace_archive(bytes: &[u8], format: ArchiveFormat, dest: &Path) -> anyhow::Result<()> {
+    extract_with_budget(
+        bytes,
+        format,
+        dest,
+        ArchiveBudget::Marketplace { bytes_left: MARKETPLACE_UNPACKED_LIMIT, entries_left: MARKETPLACE_ENTRY_LIMIT },
+    )
+}
+
+fn extract_with_budget(bytes: &[u8], format: ArchiveFormat, dest: &Path, budget: ArchiveBudget) -> anyhow::Result<()> {
     let staging = dest.with_file_name(format!(
         ".{}.pi-extract-{}",
         dest.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(),
@@ -105,8 +157,8 @@ pub(crate) fn extract_archive(bytes: &[u8], format: ArchiveFormat, dest: &Path) 
     let _ = std::fs::remove_dir_all(&staging);
     std::fs::create_dir_all(&staging)?;
     let result = match format {
-        ArchiveFormat::TarGz => extract_tar_gz(bytes, &staging),
-        ArchiveFormat::Zip => extract_zip(bytes, &staging),
+        ArchiveFormat::TarGz => extract_tar_gz(bytes, &staging, budget),
+        ArchiveFormat::Zip => extract_zip(bytes, &staging, budget),
     };
     if let Err(error) = result {
         let _ = std::fs::remove_dir_all(&staging);
@@ -184,7 +236,7 @@ impl PackageManager {
         let result = async {
             extract_archive(&bytes, source.format, &target)?;
             std::fs::write(meta_path(&target), serde_json::to_string_pretty(&meta)?)?;
-            if has_dependencies(&target) {
+            if cfg!(feature = "compatibility") && has_dependencies(&target) {
                 let manager = self.package_manager_name()?;
                 self.run_npm(git_dependency_install_args(&manager), Some(&target)).await?;
             }

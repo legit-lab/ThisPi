@@ -1,24 +1,31 @@
 //! Facet loaders for server-built plugin bundles (upstream `plugins/bundled.ts`). Bundles run in the embedded
 //! QuickJS runtime, where the plugin API module resolves to the service tokens of `plugin.rs`.
 
+#[cfg(feature = "compatibility")]
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use pi_chord::facets::{FacetLoader, LoadedFacets, combine_facet_loaders};
+#[cfg(feature = "compatibility")]
+use pi_chord::facets::combine_facet_loaders;
+use pi_chord::facets::{FacetLoader, LoadedFacets};
+use pi_chord::node::FacetBundleArtifact;
+#[cfg(feature = "compatibility")]
 use pi_chord::node::{
-    FacetBundleArtifact, FacetBundleArtifactLoaderOptions, FacetBundleExternalResolver, FacetBundleLoaderOptions,
-    FacetModuleEvaluator, QuickJsFacetEvaluator, create_facet_bundle_artifact_loader, create_facet_bundle_loader,
-    read_facet_bundle_manifest,
+    FacetBundleArtifactLoaderOptions, FacetBundleExternalResolver, FacetBundleLoaderOptions, FacetModuleEvaluator,
+    QuickJsFacetEvaluator, create_facet_bundle_artifact_loader, create_facet_bundle_loader, read_facet_bundle_manifest,
 };
 use pi_chord::{ChordError, ChordResult, Json, JsonMap};
+#[cfg(feature = "compatibility")]
 use tokio::sync::OnceCell;
 
+#[cfg(feature = "compatibility")]
 use crate::experimental::plugin::{PI_PLUGIN_API, plugin_api_exports};
 
 const PRESENTATION_FACET_BUNDLES_KEY: &str = "presentationFacetBundles";
 
 /// A QuickJS evaluator with the plugin API module registered.
+#[cfg(feature = "compatibility")]
 pub async fn create_plugin_evaluator() -> ChordResult<Arc<dyn FacetModuleEvaluator>> {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
     let evaluator = QuickJsFacetEvaluator::new(cwd).await?;
@@ -26,11 +33,13 @@ pub async fn create_plugin_evaluator() -> ChordResult<Arc<dyn FacetModuleEvaluat
     Ok(evaluator)
 }
 
+#[cfg(feature = "compatibility")]
 fn resolve_plugin_external() -> FacetBundleExternalResolver {
     Arc::new(|specifier: &str| (specifier == PI_PLUGIN_API).then(|| PI_PLUGIN_API.to_string()))
 }
 
 /// Loads `entry` from a manifest, or nothing when the manifest has no such entry.
+#[cfg(feature = "compatibility")]
 struct OptionalBundleLoader {
     manifest_path: PathBuf,
     entry: &'static str,
@@ -38,6 +47,7 @@ struct OptionalBundleLoader {
 }
 
 #[async_trait]
+#[cfg(feature = "compatibility")]
 impl FacetLoader for OptionalBundleLoader {
     async fn load(&self) -> ChordResult<LoadedFacets> {
         let manifest = read_facet_bundle_manifest(&self.manifest_path).await?;
@@ -62,15 +72,36 @@ pub fn create_session_plugin_facet_loader(manifest_paths: &[String]) -> Option<A
     if manifest_paths.is_empty() {
         return None;
     }
-    let loaders = manifest_paths
-        .iter()
-        .map(|path| {
-            let loader =
-                OptionalBundleLoader { manifest_path: PathBuf::from(path), entry: "session", inner: OnceCell::new() };
-            Arc::new(loader) as Arc<dyn FacetLoader>
-        })
-        .collect();
-    Some(combine_facet_loaders(loaders))
+    #[cfg(not(feature = "compatibility"))]
+    return Some(Arc::new(UnsupportedFacetLoader));
+    #[cfg(feature = "compatibility")]
+    {
+        let loaders = manifest_paths
+            .iter()
+            .map(|path| {
+                let loader = OptionalBundleLoader {
+                    manifest_path: PathBuf::from(path),
+                    entry: "session",
+                    inner: OnceCell::new(),
+                };
+                Arc::new(loader) as Arc<dyn FacetLoader>
+            })
+            .collect();
+        Some(combine_facet_loaders(loaders))
+    }
+}
+
+#[cfg(not(feature = "compatibility"))]
+struct UnsupportedFacetLoader;
+
+#[cfg(not(feature = "compatibility"))]
+#[async_trait]
+impl FacetLoader for UnsupportedFacetLoader {
+    async fn load(&self) -> ChordResult<LoadedFacets> {
+        Err(ChordError::error(
+            "JavaScript Chord facets require the Compatibility build. Native sessions use Rust facets.",
+        ))
+    }
 }
 
 pub fn create_presentation_facet_data(artifacts: &[FacetBundleArtifact]) -> Json {
@@ -83,12 +114,14 @@ pub fn create_presentation_facet_data(artifacts: &[FacetBundleArtifact]) -> Json
 }
 
 /// Loads one transported artifact, creating its evaluator on first load.
+#[cfg(feature = "compatibility")]
 struct ArtifactLoader {
     artifact: Json,
     inner: OnceCell<Arc<dyn FacetLoader>>,
 }
 
 #[async_trait]
+#[cfg(feature = "compatibility")]
 impl FacetLoader for ArtifactLoader {
     async fn load(&self) -> ChordResult<LoadedFacets> {
         let loader = self
@@ -116,8 +149,17 @@ pub fn create_presentation_facet_loaders(data: &Json) -> ChordResult<Vec<Arc<dyn
     for artifact in artifacts {
         FacetBundleArtifact::parse(artifact)?;
     }
-    let loader = |artifact: &Json| {
-        Arc::new(ArtifactLoader { artifact: artifact.clone(), inner: OnceCell::new() }) as Arc<dyn FacetLoader>
+    #[cfg(not(feature = "compatibility"))]
+    return if artifacts.is_empty() {
+        Ok(Vec::new())
+    } else {
+        Err(ChordError::error("JavaScript presentation facets require the Compatibility build"))
     };
-    Ok(artifacts.iter().map(loader).collect())
+    #[cfg(feature = "compatibility")]
+    {
+        let loader = |artifact: &Json| {
+            Arc::new(ArtifactLoader { artifact: artifact.clone(), inner: OnceCell::new() }) as Arc<dyn FacetLoader>
+        };
+        Ok(artifacts.iter().map(loader).collect())
+    }
 }

@@ -28,8 +28,12 @@ impl LoadEntry {
     }
 
     fn native(command: NativeCommand, source_info: Option<SourceInfo>) -> Self {
-        let native =
+        let mut native =
             json!({"command": command.program.display().to_string(), "args": command.args, "env": command.env});
+        if let Some(permissions) = command.permissions {
+            native["permissions"] = json!(permissions);
+            native["pluginId"] = json!(command.plugin_id);
+        }
         Self { path: command.extension_path, resolved_path: command.program, source_info, native: Some(native) }
     }
 
@@ -86,12 +90,19 @@ fn native_commands_of(file: &Path) -> Option<Vec<NativeCommand>> {
     if known || !file.is_file() || !is_executable(file) {
         return None;
     }
+    #[cfg(not(feature = "compatibility"))]
+    if let Err(error) = crate::packages::manifest::validate_native_program(file) {
+        eprintln!("Native extension skipped: {error:#}");
+        return Some(Vec::new());
+    }
     let name = file.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
     let command = NativeCommand {
         extension_path: format!("native:{name}"),
         program: file.to_path_buf(),
         args: Vec::new(),
         env: Default::default(),
+        permissions: None,
+        plugin_id: None,
     };
     Some(vec![command])
 }
@@ -180,6 +191,7 @@ mod tests {
         ExtensionEntry { source_info: create_source_info(&path.display().to_string(), &metadata), path }
     }
 
+    #[cfg(feature = "compatibility")]
     #[test]
     fn native_entries_resolve_against_the_package() {
         let dir = tempfile::tempdir().unwrap();
@@ -202,7 +214,7 @@ mod tests {
         assert_eq!(entries[0].to_json()["native"], Value::Null);
     }
 
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "compatibility"))]
     #[test]
     fn executable_files_load_as_native_extensions() {
         use std::os::unix::fs::PermissionsExt;
@@ -217,5 +229,30 @@ mod tests {
         assert_eq!(entries[0].path, "native:hello-ext");
         assert_eq!(entries[0].native.as_ref().unwrap()["command"], binary.display().to_string());
         assert!(entries[1].native.is_none());
+    }
+
+    #[cfg(not(feature = "compatibility"))]
+    #[test]
+    fn package_commands_require_native_binary_and_reject_runtime_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let tool = std::env::current_exe().unwrap();
+        let runtime = crate::packages::manifest::native_program(root, "node");
+        std::fs::hard_link(&tool, &runtime).unwrap_or_else(|_| {
+            std::fs::copy(&tool, &runtime).unwrap();
+        });
+        let script = crate::packages::manifest::native_program(root, "extension");
+        std::fs::write(&script, "#!/bin/sh\n").unwrap();
+        let manifest = json!({"name":"tools","pi":{"native":[
+            {"command":runtime,"args":["runtime"]},
+            {"command":script,"args":["script"]},
+            {"command":tool,"args":["native"]}
+        ]}});
+        std::fs::write(root.join("package.json"), manifest.to_string()).unwrap();
+
+        let entries = load_entries(&[extension_entry(root.into())]);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].path, "native:tools/native");
+        assert_eq!(entries[0].resolved_path, tool);
     }
 }

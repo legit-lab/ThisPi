@@ -3,7 +3,9 @@
 
 use serde_json::{Map, Value};
 
-pub(super) use super::js_text::{ARRAY, js_number_string, normalize, parse, stringify};
+#[cfg(feature = "compatibility")]
+pub(super) use super::js_text::normalize;
+pub(super) use super::js_text::{ARRAY, js_number_string, parse, stringify};
 
 /// Key of the sentinel object for `undefined`; `sdk_settings.js` uses the same keys.
 pub(super) const UNDEFINED: &str = "\u{0}undefined";
@@ -91,6 +93,7 @@ pub(super) fn nullish(value: Option<&Value>) -> bool {
 }
 
 /// `value ?? fallback`.
+#[cfg(feature = "compatibility")]
 pub(super) fn or(value: Option<&Value>, fallback: Value) -> Value {
     if nullish(value) { fallback } else { value.cloned().unwrap_or_else(undefined) }
 }
@@ -119,6 +122,7 @@ pub(super) fn js_string(value: Option<&Value>) -> String {
     }
 }
 
+#[cfg(feature = "compatibility")]
 fn string_number(text: &str) -> f64 {
     let text = text.trim();
     let radix = |prefix: &str, radix: u32| {
@@ -143,6 +147,7 @@ fn string_number(text: &str) -> f64 {
 }
 
 /// `Number(value)`.
+#[cfg(feature = "compatibility")]
 pub(super) fn to_number(value: Option<&Value>) -> f64 {
     let Some(value) = defined(value) else { return f64::NAN };
     if let Some(number) = as_number(value) {

@@ -4,6 +4,7 @@
 
 use std::sync::{Arc, Weak};
 
+#[cfg(feature = "compatibility")]
 use pi_js::{HostValue, JsError, JsRef};
 use pi_tui::{Component, ComponentRef};
 use serde_json::{Value, json};
@@ -33,6 +34,7 @@ pub struct ComponentFactory {
     id: u64,
     target: u64,
     kind: ComponentKind,
+    native: Option<Arc<dyn Fn() -> JsComponent + Send + Sync>>,
 }
 
 impl std::fmt::Debug for ComponentFactory {
@@ -43,7 +45,15 @@ impl std::fmt::Debug for ComponentFactory {
 
 impl ComponentFactory {
     pub(crate) fn new(runner: &Arc<ExtensionRunner>, id: u64, target: u64, kind: ComponentKind) -> Self {
-        Self { runner: Arc::downgrade(runner), id, target, kind }
+        Self { runner: Arc::downgrade(runner), id, target, kind, native: None }
+    }
+
+    pub(super) fn native(
+        runner: &ExtensionRunner,
+        kind: ComponentKind,
+        build: impl Fn() -> JsComponent + Send + Sync + 'static,
+    ) -> Self {
+        Self { runner: runner.weak(), id: runner.next_id(), target: 0, kind, native: Some(Arc::new(build)) }
     }
 
     pub fn kind(&self) -> ComponentKind {
@@ -61,6 +71,7 @@ impl ComponentFactory {
         runner.call_json("invokeCallback", vec![json!(key), arg]).await.map_err(|error| error.message)
     }
 
+    #[cfg(feature = "compatibility")]
     fn args(&self) -> Vec<HostValue> {
         vec![json!(self.id).into(), json!(self.target).into(), Value::Null.into()]
     }
@@ -70,24 +81,45 @@ impl ComponentFactory {
         self.target
     }
 
+    #[cfg(feature = "compatibility")]
     pub(crate) fn host(&self) -> Result<JsRef, String> {
         let runner = self.runner.upgrade().ok_or("The extension host has shut down")?;
-        Ok(runner.host().clone())
+        if runner.is_native() {
+            return Err("The factory requires a Compatibility host".into());
+        }
+        runner.host().cloned().map_err(|error| error.message)
     }
 
     /// Build the component, waiting for the JavaScript thread. Call it off that thread, such as
     /// from the TUI; async factories are awaited.
     pub fn create(&self) -> Result<JsComponent, String> {
-        let component = self.host()?.blocking_call_method_opt_ref("createComponent", self.args());
-        wrap(component, self.kind)
+        if let Some(build) = &self.native {
+            return Ok(build());
+        }
+        #[cfg(feature = "compatibility")]
+        {
+            let component = self.host()?.blocking_call_method_opt_ref("createComponent", self.args());
+            wrap(component, self.kind)
+        }
+        #[cfg(not(feature = "compatibility"))]
+        Err("The factory requires a Compatibility host".into())
     }
 
     pub async fn create_async(&self) -> Result<JsComponent, String> {
-        let component = self.host()?.call_method_opt_ref("createComponent", self.args()).await;
-        wrap(component, self.kind)
+        if let Some(build) = &self.native {
+            return Ok(build());
+        }
+        #[cfg(feature = "compatibility")]
+        {
+            let component = self.host()?.call_method_opt_ref("createComponent", self.args()).await;
+            wrap(component, self.kind)
+        }
+        #[cfg(not(feature = "compatibility"))]
+        self.create()
     }
 }
 
+#[cfg(feature = "compatibility")]
 fn wrap(component: Result<Option<JsRef>, JsError>, kind: ComponentKind) -> Result<JsComponent, String> {
     match component {
         Ok(Some(component)) => Ok(JsComponent::new(component)),
@@ -115,39 +147,92 @@ pub struct CustomRequest {
 /// A JavaScript component (`render`, optional `handleInput`, `invalidate`, `dispose`). Calls
 /// block on the JavaScript thread; a failing call renders nothing.
 pub struct JsComponent {
-    component: JsRef,
+    #[cfg(feature = "compatibility")]
+    component: Option<JsRef>,
+    render: Option<NativeRender>,
+    input: Option<NativeInput>,
     handles_input: bool,
     wants_key_release: bool,
     focusable: bool,
 }
 
+type NativeRender = Box<dyn Fn(usize) -> Vec<String> + Send + Sync>;
+type NativeInput = Box<dyn Fn(&str) + Send + Sync>;
+
 impl JsComponent {
+    #[cfg(feature = "compatibility")]
     pub fn new(component: JsRef) -> Self {
         let has = |name: &str| component.blocking_get(name).is_ok_and(|value| !value.is_undefined());
         let flags = (has("handleInput"), has("wantsKeyRelease"), has("focused"));
-        Self { component, handles_input: flags.0, wants_key_release: flags.1, focusable: flags.2 }
+        Self {
+            component: Some(component),
+            render: None,
+            input: None,
+            handles_input: flags.0,
+            wants_key_release: flags.1,
+            focusable: flags.2,
+        }
     }
 
-    /// The JavaScript object, for calling other methods.
-    pub fn js(&self) -> &JsRef {
-        &self.component
+    pub(super) fn native(render: impl Fn(usize) -> Vec<String> + Send + Sync + 'static) -> Self {
+        Self {
+            #[cfg(feature = "compatibility")]
+            component: None,
+            render: Some(Box::new(render)),
+            input: None,
+            handles_input: false,
+            wants_key_release: false,
+            focusable: false,
+        }
     }
 
-    fn call(&self, method: &str, args: Vec<HostValue>) -> Option<Value> {
-        self.component.blocking_call_method(method, args).ok().map(HostValue::into_json)
+    pub(super) fn with_native_input(mut self, input: impl Fn(&str) + Send + Sync + 'static) -> Self {
+        self.input = Some(Box::new(input));
+        self.handles_input = true;
+        self
+    }
+
+    pub(crate) fn property(&self, name: &str) -> Option<Value> {
+        #[cfg(feature = "compatibility")]
+        return self.component.as_ref()?.blocking_get(name).ok()?.as_json().cloned();
+        #[cfg(not(feature = "compatibility"))]
+        {
+            let _name = name;
+            None
+        }
+    }
+
+    pub(crate) fn call_json(&self, method: &str, args: Vec<Value>) -> Option<Value> {
+        #[cfg(feature = "compatibility")]
+        return self
+            .component
+            .as_ref()?
+            .blocking_call_method(method, args.into_iter().map(HostValue::Json).collect())
+            .ok()
+            .map(HostValue::into_json);
+        #[cfg(not(feature = "compatibility"))]
+        {
+            let _call = (method, args);
+            None
+        }
     }
 
     /// Call `dispose()` when the component has one.
     pub fn dispose(&self) {
-        let _ = self.component.blocking_call_optional_method("dispose");
+        #[cfg(feature = "compatibility")]
+        if let Some(component) = &self.component {
+            let _ = component.blocking_call_optional_method("dispose");
+        }
     }
 }
 
 /// Calling a method only when the object has it.
+#[cfg(feature = "compatibility")]
 trait OptionalMethod {
     fn blocking_call_optional_method(&self, method: &str) -> Result<(), JsError>;
 }
 
+#[cfg(feature = "compatibility")]
 impl OptionalMethod for JsRef {
     fn blocking_call_optional_method(&self, method: &str) -> Result<(), JsError> {
         if let HostValue::Ref(_) = self.blocking_get(method)? {
@@ -159,7 +244,10 @@ impl OptionalMethod for JsRef {
 
 impl Component for JsComponent {
     fn render(&mut self, width: usize) -> Vec<String> {
-        match self.call("render", vec![json!(width).into()]) {
+        if let Some(render) = &self.render {
+            return render(width);
+        }
+        match self.call_json("render", vec![json!(width)]) {
             Some(Value::Array(lines)) => {
                 lines.iter().map(|line| line.as_str().unwrap_or_default().to_string()).collect()
             }
@@ -168,8 +256,12 @@ impl Component for JsComponent {
     }
 
     fn handle_input(&mut self, data: &str) {
+        if let Some(input) = &self.input {
+            input(data);
+            return;
+        }
         if self.handles_input {
-            self.call("handleInput", vec![json!(data).into()]);
+            self.call_json("handleInput", vec![json!(data)]);
         }
     }
 
@@ -182,13 +274,14 @@ impl Component for JsComponent {
     }
 
     fn captures_viewport_input(&self) -> bool {
-        self.component
-            .blocking_get("capturesViewportInput")
-            .is_ok_and(|value| value.as_json().and_then(Value::as_bool) == Some(true))
+        self.property("capturesViewportInput") == Some(Value::Bool(true))
     }
 
     fn invalidate(&mut self) {
-        let _ = self.component.blocking_call_optional_method("invalidate");
+        #[cfg(feature = "compatibility")]
+        if let Some(component) = &self.component {
+            let _ = component.blocking_call_optional_method("invalidate");
+        }
     }
 
     fn is_focusable(&self) -> bool {
@@ -196,7 +289,12 @@ impl Component for JsComponent {
     }
 
     fn set_focused(&mut self, focused: bool) {
-        let _ = self.component.blocking_set("focused", json!(focused).into());
+        #[cfg(feature = "compatibility")]
+        if let Some(component) = &self.component {
+            let _ = component.blocking_set("focused", json!(focused).into());
+        }
+        #[cfg(not(feature = "compatibility"))]
+        let _focused = focused;
     }
 
     fn container_children(&self) -> Option<Vec<ComponentRef>> {

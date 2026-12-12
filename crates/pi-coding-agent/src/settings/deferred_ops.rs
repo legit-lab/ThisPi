@@ -1,19 +1,25 @@
 //! Loading, trust, reload and the queued writes of an SDK `SettingsManager`, as upstream's
 //! constructor, `setProjectTrusted`, `reload` and `enqueueWrite` do them.
 
-use std::sync::{Arc, RwLock, RwLockWriteGuard};
+use std::sync::RwLockWriteGuard;
+#[cfg(feature = "compatibility")]
+use std::sync::{Arc, RwLock};
 
 use serde_json::{Map, Value};
 
+#[cfg(feature = "compatibility")]
+use super::deferred::{Deferred, host_text};
 use super::deferred::{
-    Deferred, Read, Snapshot, Thrown, UNTRUSTED, host_text, layer, load, persist_text, recompute, record, sdk,
-    set_failed, slot,
+    Read, Snapshot, Thrown, UNTRUSTED, layer, load, persist_text, recompute, record, sdk, set_failed, slot,
 };
 use super::manager::{SettingsError, SettingsManager, State};
-use super::storage::{InMemorySettingsStorage, SettingsScope, SettingsStorage};
+use super::storage::SettingsScope;
+#[cfg(feature = "compatibility")]
+use super::storage::{InMemorySettingsStorage, SettingsStorage};
 
 impl SettingsManager {
     /// An SDK manager: `reads` are the JavaScript reads of a host storage, `None` reads `storage`.
+    #[cfg(feature = "compatibility")]
     pub(crate) fn sdk(storage: Arc<dyn SettingsStorage>, trusted: bool, reads: Option<(Read, Option<Read>)>) -> Self {
         let state = State { project_trusted: trusted, sdk: Some(Deferred::new(reads.is_some())), ..State::default() };
         let manager = Self { storage, state: RwLock::new(state) };
@@ -37,6 +43,7 @@ impl SettingsManager {
     }
 
     /// Upstream `inMemory`: the migrated copy of `settings` is the stored global text.
+    #[cfg(feature = "compatibility")]
     pub(crate) fn sdk_in_memory(settings: Value, trusted: bool) -> Result<Self, String> {
         let text = match super::js::normalize(settings) {
             Value::Object(mut settings) => {
@@ -141,11 +148,13 @@ impl SettingsManager {
     }
 
     /// Call `wake` when a snapshot is queued outside a JavaScript call, such as by a child session.
+    #[cfg(feature = "compatibility")]
     pub(crate) fn sdk_watch(&self, wake: Arc<dyn Fn() + Send + Sync>) {
         sdk(&mut self.lock()).notify = Some(wake);
     }
 
     /// Snapshots queued since the last claim; the JavaScript queue adds one write for each.
+    #[cfg(feature = "compatibility")]
     pub(crate) fn sdk_claim(&self) -> usize {
         std::mem::take(&mut sdk(&mut self.lock()).unclaimed)
     }
@@ -176,6 +185,7 @@ impl SettingsManager {
     }
 
     /// The next write of a host storage: its scope, and the trust error upstream's queue throws.
+    #[cfg(feature = "compatibility")]
     pub(crate) fn sdk_take(&self) -> Option<(SettingsScope, Option<&'static str>)> {
         let (snapshot, allowed) = self.pop()?;
         let scope = snapshot.scope;
@@ -184,6 +194,7 @@ impl SettingsManager {
     }
 
     /// The text of the taken write over `current`, inside the host storage's `withLock` call.
+    #[cfg(feature = "compatibility")]
     pub(crate) fn sdk_text(&self, current: Option<Value>) -> Result<String, String> {
         let state = self.state();
         let snapshot = state.sdk.as_ref().and_then(|sdk| sdk.active.as_ref()).ok_or("no settings write is running")?;

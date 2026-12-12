@@ -30,9 +30,15 @@ fn executable(path: &Path) -> bool {
     }
 }
 
-fn expand_home(path: &str) -> PathBuf {
-    match (path.strip_prefix("~/"), std::env::var_os("HOME")) {
-        (Some(rest), Some(home)) => PathBuf::from(home).join(rest),
+pub(super) fn home_dirs(env: &dyn Fn(&str) -> Option<String>) -> impl Iterator<Item = PathBuf> + '_ {
+    ["HOME", "USERPROFILE"]
+        .into_iter()
+        .filter_map(move |name| env(name).filter(|value| !value.trim().is_empty()).map(PathBuf::from))
+}
+
+fn expand_home(path: &str, env: &dyn Fn(&str) -> Option<String>) -> PathBuf {
+    match (path.strip_prefix("~/"), home_dirs(env).next()) {
+        (Some(rest), Some(home)) => home.join(rest),
         _ => PathBuf::from(path),
     }
 }
@@ -42,12 +48,11 @@ pub(crate) fn locate(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = ["PI_ANTIGRAVITY_ACP_SERVER", "AGY_ACP_BIN"]
         .iter()
         .filter_map(|name| env(name).filter(|value| !value.trim().is_empty()))
-        .map(|value| expand_home(value.trim()))
+        .map(|value| expand_home(value.trim(), env))
         .collect();
-    if let Some(home) = env("HOME") {
-        let home = PathBuf::from(home);
+    for home in home_dirs(env) {
         candidates.extend(BINARY_NAMES.iter().map(|name| home.join(".local/opt/agy-acp/current").join(name)));
-        candidates.push(home.join(".local/bin").join(BINARY_NAMES[0]));
+        candidates.extend(BINARY_NAMES.iter().map(|name| home.join(".local/bin").join(name)));
     }
     for directory in env("PATH").iter().flat_map(|path| std::env::split_paths(path).collect::<Vec<_>>()) {
         candidates.extend(BINARY_NAMES.iter().map(|name| directory.join(name)));
@@ -147,6 +152,28 @@ mod tests {
         assert_eq!(locate(&override_missing), Some(binary.clone()));
         assert!(arguments(&binary).is_empty());
         assert_eq!(locate(&|_: &str| None), None);
+    }
+
+    #[test]
+    fn finds_a_default_install_under_userprofile() {
+        let dir = tempfile::tempdir().unwrap();
+        let install = dir.path().join(".local/opt/agy-acp/current");
+        std::fs::create_dir_all(&install).unwrap();
+        let binary = install.join("agy_acp_server.exe");
+        std::fs::write(&binary, "fixture").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        for home in [None, Some(String::new()), Some(dir.path().join("other-home").display().to_string())] {
+            let env = |name: &str| match name {
+                "HOME" => home.clone(),
+                "USERPROFILE" => Some(dir.path().display().to_string()),
+                _ => None,
+            };
+            assert_eq!(locate(&env), Some(binary.clone()));
+        }
     }
 
     #[test]

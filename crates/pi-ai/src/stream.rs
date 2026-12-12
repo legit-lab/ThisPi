@@ -182,22 +182,31 @@ impl MessageBuilder {
             Some(OpenBlock::Text(index)) => index,
             _ => {
                 self.close_open_block();
-                self.message.content.push(ContentBlock::text(""));
-                let index = self.message.content.len() - 1;
+                let index = self.start_text_block();
                 self.open = Some(OpenBlock::Text(index));
-                self.sender
-                    .push(AssistantMessageEvent::TextStart { content_index: index, partial: self.message.clone() });
                 index
             }
         };
-        if let ContentBlock::Text { text, .. } = &mut self.message.content[index] {
+        self.text_block_delta(index, delta);
+    }
+
+    /// Open a wire-indexed block without replacing another open block.
+    pub(crate) fn start_text_block(&mut self) -> usize {
+        self.message.content.push(ContentBlock::text(""));
+        let index = self.message.content.len() - 1;
+        self.sender.push(AssistantMessageEvent::TextStart { content_index: index, partial: self.message.clone() });
+        index
+    }
+
+    pub(crate) fn text_block_delta(&mut self, index: usize, delta: &str) {
+        if let Some(ContentBlock::Text { text, .. }) = self.message.content.get_mut(index) {
             text.push_str(delta);
+            self.sender.push(AssistantMessageEvent::TextDelta {
+                content_index: index,
+                delta: delta.to_string(),
+                partial: self.message.clone(),
+            });
         }
-        self.sender.push(AssistantMessageEvent::TextDelta {
-            content_index: index,
-            delta: delta.to_string(),
-            partial: self.message.clone(),
-        });
     }
 
     /// Set the signature of the open text block, if any.
@@ -211,17 +220,20 @@ impl MessageBuilder {
 
     pub fn thinking_delta(&mut self, delta: &str) {
         let index = self.open_thinking();
-        if delta.is_empty() {
-            return;
-        }
-        if let ContentBlock::Thinking { thinking, .. } = &mut self.message.content[index] {
+        self.thinking_block_delta(index, delta);
+    }
+
+    pub(crate) fn thinking_block_delta(&mut self, index: usize, delta: &str) {
+        if !delta.is_empty()
+            && let Some(ContentBlock::Thinking { thinking, .. }) = self.message.content.get_mut(index)
+        {
             thinking.push_str(delta);
+            self.sender.push(AssistantMessageEvent::ThinkingDelta {
+                content_index: index,
+                delta: delta.to_string(),
+                partial: self.message.clone(),
+            });
         }
-        self.sender.push(AssistantMessageEvent::ThinkingDelta {
-            content_index: index,
-            delta: delta.to_string(),
-            partial: self.message.clone(),
-        });
     }
 
     /// Attach a signature to the open thinking block, opening one if needed.
@@ -240,40 +252,46 @@ impl MessageBuilder {
             return index;
         }
         self.close_open_block();
+        let index = self.start_thinking_block(None);
+        self.open = Some(OpenBlock::Thinking(index));
+        index
+    }
+
+    pub(crate) fn start_thinking_block(&mut self, thinking_signature: Option<String>) -> usize {
         self.message.content.push(ContentBlock::Thinking {
             thinking: String::new(),
-            thinking_signature: None,
+            thinking_signature,
             redacted: false,
         });
         let index = self.message.content.len() - 1;
-        self.open = Some(OpenBlock::Thinking(index));
         self.sender.push(AssistantMessageEvent::ThinkingStart { content_index: index, partial: self.message.clone() });
         index
     }
 
     /// Close the open text or thinking block, emitting its end event.
     pub fn close_open_block(&mut self) {
-        match self.open.take() {
-            Some(OpenBlock::Text(index)) => {
-                let content = self.message.content[index].as_text().unwrap_or_default().to_string();
+        if let Some(OpenBlock::Text(index) | OpenBlock::Thinking(index)) = self.open.take() {
+            self.end_text_or_thinking_block(index);
+        }
+    }
+
+    pub(crate) fn end_text_or_thinking_block(&mut self, index: usize) {
+        match self.message.content.get(index) {
+            Some(ContentBlock::Text { text, .. }) => {
                 self.sender.push(AssistantMessageEvent::TextEnd {
                     content_index: index,
-                    content,
+                    content: text.clone(),
                     partial: self.message.clone(),
                 });
             }
-            Some(OpenBlock::Thinking(index)) => {
-                let content = match &self.message.content[index] {
-                    ContentBlock::Thinking { thinking, .. } => thinking.clone(),
-                    _ => String::new(),
-                };
+            Some(ContentBlock::Thinking { thinking, .. }) => {
                 self.sender.push(AssistantMessageEvent::ThinkingEnd {
                     content_index: index,
-                    content,
+                    content: thinking.clone(),
                     partial: self.message.clone(),
                 });
             }
-            None => {}
+            _ => {}
         }
     }
 
@@ -382,14 +400,19 @@ impl MessageBuilder {
 
     /// Emit `Done`. `reason` must be `Stop`, `Length`, `ToolUse`, or `Deferred`; a `Stop`
     /// response that contains tool calls is reported as `ToolUse`.
-    pub fn finish(mut self, reason: StopReason) {
-        self.close_open_block();
-        self.end_tool_calls();
+    pub fn finish(self, reason: StopReason) {
         let reason = if reason == StopReason::Stop && self.message.tool_calls().next().is_some() {
             StopReason::ToolUse
         } else {
             reason
         };
+        self.finish_with_reason(reason);
+    }
+
+    /// Finish using an authoritative provider status instead of inferring tool use.
+    pub(crate) fn finish_with_reason(mut self, reason: StopReason) {
+        self.close_open_block();
+        self.end_tool_calls();
         self.message.stop_reason = reason;
         self.message.duration_ms = Some(self.started.elapsed().as_millis() as u64);
         self.finished = true;

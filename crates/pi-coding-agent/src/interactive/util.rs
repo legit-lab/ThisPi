@@ -95,8 +95,7 @@ pub fn quote_if_needed(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
-/// `pi --session <id>` (with `--session-dir` when not the default) to continue this session, or
-/// `None` without a terminal or a saved session file (upstream `formatResumeCommand`).
+/// Resume a saved session from a terminal (upstream `formatResumeCommand`).
 pub fn resume_command(session: &crate::agent_session::AgentSession, agent_dir: &Path) -> Option<String> {
     use std::io::IsTerminal;
     if !std::io::stdout().is_terminal() {
@@ -107,14 +106,36 @@ pub fn resume_command(session: &crate::agent_session::AgentSession, agent_dir: &
     if !manager.is_persisted() || !file.exists() {
         return None;
     }
+    let home = crate::resources::brand::default_agent_dir(&home_dir());
+    let base = std::env::current_dir().ok()?;
+    let agent = resolve_lexically(agent_dir, &base);
+    let home = resolve_lexically(&home, &base);
+    let profile = (!same_path(&agent, &home)).then_some(agent.as_path());
+    let dir = (!manager.uses_default_session_dir(agent_dir)).then_some(manager.session_dir());
+    let in_session_dir = file.parent().is_some_and(|parent| same_path(parent, manager.session_dir()));
+    let target = if in_session_dir { manager.session_id() } else { file.to_str()? };
+    Some(format_resume_command(profile, dir, target))
+}
+
+fn same_path(left: &Path, right: &Path) -> bool {
+    if cfg!(windows) {
+        left.to_string_lossy().to_lowercase() == right.to_string_lossy().to_lowercase()
+    } else {
+        left == right
+    }
+}
+
+fn format_resume_command(profile: Option<&Path>, session_dir: Option<&Path>, target: &str) -> String {
     let mut args = vec![crate::resources::brand::APP_NAME.to_string()];
-    if !manager.uses_default_session_dir(agent_dir) {
-        args.push("--session-dir".into());
-        args.push(quote_if_needed(&manager.session_dir().display().to_string()));
+    for (flag, path) in [("--agent-dir", profile), ("--session-dir", session_dir)] {
+        if let Some(path) = path {
+            args.push(flag.into());
+            args.push(quote_if_needed(&path.to_string_lossy()));
+        }
     }
     args.push("--session".into());
-    args.push(manager.session_id().to_string());
-    Some(args.join(" "))
+    args.push(quote_if_needed(target));
+    args.join(" ")
 }
 
 #[cfg(test)]
@@ -149,5 +170,15 @@ mod tests {
         assert_eq!(quote_if_needed("/tmp/a.png"), "/tmp/a.png");
         assert_eq!(quote_if_needed("a b"), "'a b'");
         assert_eq!(quote_if_needed("it's"), "'it'\\''s'");
+    }
+
+    #[test]
+    fn resume_command_keeps_profile_and_explicit_session_path() {
+        let app = crate::resources::brand::APP_NAME;
+        assert_eq!(format_resume_command(None, None, "my-id"), format!("{app} --session my-id"));
+        assert_eq!(
+            format_resume_command(Some(Path::new("/my profile")), Some(Path::new("/sessions")), "/elsewhere/a b.jsonl"),
+            format!("{app} --agent-dir '/my profile' --session-dir /sessions --session '/elsewhere/a b.jsonl'")
+        );
     }
 }

@@ -60,9 +60,8 @@ pi is an Agent Client Protocol (ACP) client of Google's Antigravity ACP server. 
   You can also install `agy_acp_server.par` (`agy_acp_server.exe` on Windows) with `localharness_external` in the same directory yourself. pi looks for the server in this order:
   1. `PI_ANTIGRAVITY_ACP_SERVER`
   2. `AGY_ACP_BIN`
-  3. `~/.local/opt/agy-acp/current/`
-  4. `~/.local/bin/`
-  5. `PATH`
+  3. `.local/opt/agy-acp/current/`, then `.local/bin/`, under `HOME` and then under `USERPROFILE`
+  4. `PATH`
 - Process: pi starts the server in the working directory and sends JSON-RPC 2.0 messages as newline-delimited JSON on stdin and stdout. pi adds the loopback addresses to `NO_PROXY`. On Linux, pi gives `--uid=` to a server file that does not start with `#!`.
 - Login: `/login google-antigravity` sends `authenticate` with the Google method of the server (`oauth-personal`). The server keeps the credential. pi stores only the marker `antigravity-acp` in `auth.json`. If `GEMINI_API_KEY` is set, pi does not send `authenticate`.
   - The server tries to open the browser and writes `Open the following link to authenticate the ACP server: <url>` to stderr. pi reads stderr and shows the URL as the login link.

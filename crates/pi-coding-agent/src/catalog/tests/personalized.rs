@@ -133,10 +133,11 @@ async fn openrouter_lists_the_keys_models_from_the_configured_base_url() {
     .await;
     let builtin = vec![model("openrouter", "allowed"), model("openrouter", "blocked"), model("openai", "gpt")];
     let models_json = json!({"providers": {"openrouter": {"baseUrl": format!("{}/api/v1", server.url)}}});
+    let proxy = reqwest::Proxy::all(server.url.as_str()).unwrap();
+    let catalog_client = reqwest::Client::builder().proxy(proxy).build().unwrap();
     let config = CatalogConfig {
-        catalog_base_url: Some(server.url.clone()),
         models_json: Some(models_json.to_string()),
-        client: Some(client()),
+        client: Some(catalog_client),
         list_client: Some(list_client()),
         ..CatalogConfig::default()
     };
@@ -148,8 +149,10 @@ async fn openrouter_lists_the_keys_models_from_the_configured_base_url() {
     let composed = compose_catalog(&builtin, &catalogs);
     assert_eq!(ids(&composed), ["allowed", "gpt"]);
     assert_eq!(composed[0].context_window, 64_000);
-    let request = server.requests().into_iter().find(|request| request.path() == "/api/v1/models/user").unwrap();
-    assert_eq!(request.header("authorization"), Some("Bearer sk-or-test"));
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].path(), "/api/v1/models/user");
+    assert_eq!(requests[0].header("authorization"), Some("Bearer sk-or-test"));
     let saved = serde_json::to_string(&publisher.stored().unwrap()).unwrap();
     assert!(!saved.contains("sk-or-test"), "the key is never saved");
 }

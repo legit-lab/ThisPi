@@ -173,6 +173,23 @@ async fn offline_phases_only_restore_the_cache() {
     assert_eq!(composed(&fresh), ["static"], "a superseded refresh must not change the overlay");
 }
 
+#[tokio::test]
+async fn restores_cached_models_without_a_catalog_url_even_on_a_forced_refresh() {
+    let proxy = TestServer::start(|_| TestReply::status(500, "unexpected catalog request")).await;
+    let proxy_url = reqwest::Proxy::all(proxy.url.as_str()).unwrap();
+    let client = reqwest::Client::builder().proxy(proxy_url).build().unwrap();
+    let overlay = RemoteCatalogOverlay::new("test-provider", None, None).with_client(client);
+    let mut entry = ModelsStoreEntry::with_models(vec![model("test-provider", "cached")]);
+    entry.last_modified = Some(5);
+    let publisher = RecordingPublisher::new(Some(entry.clone()));
+
+    refresh(&overlay, &publisher, true).await.unwrap();
+
+    assert_eq!(composed(&overlay), ["static", "cached"]);
+    assert_eq!(publisher.stored(), Some(entry));
+    assert!(proxy.requests().is_empty());
+}
+
 #[test]
 fn catalog_shapes_and_http_dates_parse() {
     let array = json!([model_json("p", "a"), {"name": "no id"}]);

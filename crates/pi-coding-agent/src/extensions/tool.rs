@@ -57,6 +57,7 @@ impl ExtensionTool {
     }
 
     /// An SDK custom tool whose definition is entry `key` of `runner`'s host, for session `target`.
+    #[cfg(feature = "compatibility")]
     pub(crate) fn sdk(runner: &Arc<ExtensionRunner>, descriptor: ToolDescriptor, key: u64, target: u64) -> Self {
         Self { sdk: Some((key, target)), native: None, ..Self::new(runner, descriptor) }
     }
@@ -75,10 +76,14 @@ impl ExtensionTool {
         }
     }
 
-    fn blocking_call(&self, runner: &ExtensionRunner, method: &str, args: Vec<Value>) -> Result<Value, pi_js::JsError> {
+    fn blocking_call(
+        &self,
+        runner: &ExtensionRunner,
+        method: &str,
+        args: Vec<Value>,
+    ) -> Result<Value, super::values::HostError> {
         let (method, args) = self.host_call(method, args);
-        let args = args.into_iter().map(Into::into).collect();
-        runner.host().blocking_call_method_within(method, args, HOOK_TIMEOUT).map(pi_js::HostValue::into_json)
+        runner.blocking_call_json(method, args, HOOK_TIMEOUT)
     }
 
     fn blocking_hook(&self, method: &str, args: Vec<Value>) -> Option<Value> {
@@ -249,7 +254,10 @@ impl AgentTool for ExtensionTool {
         let (method, args) = self.host_call("prepareLoadout", vec![loadout_json(loadout)]);
         let call = runner.call_json(method, args);
         let result = tokio::time::timeout(HOOK_TIMEOUT, call).await.unwrap_or_else(|_| {
-            Err(pi_js::JsError::new(format!("prepareLoadout took longer than {} ms", HOOK_TIMEOUT.as_millis())))
+            Err(super::values::HostError::new(format!(
+                "prepareLoadout took longer than {} ms",
+                HOOK_TIMEOUT.as_millis()
+            )))
         });
         let changes = match result {
             Ok(changes) => loadout_changes(changes),
@@ -284,6 +292,7 @@ impl AgentTool for ExtensionTool {
         on_update: ToolUpdateCallback,
     ) -> anyhow::Result<AgentToolResult> {
         let runner = self.runner.upgrade().ok_or_else(|| anyhow::anyhow!("The extension host has shut down"))?;
+        let native_query = self.legacy_web_search_query(&runner, &args);
         let call_id = context.tool_call_id().to_string();
         lock(&runner.nested).insert(call_id.clone(), context.clone());
         let update_key = runner.next_id();
@@ -296,6 +305,44 @@ impl AgentTool for ExtensionTool {
         lock(&runner.updates).remove(&update_key);
         runner.release_signal(signal);
         let value = result.map_err(|error| anyhow::anyhow!(error.message))?;
-        serde_json::from_value(value).map_err(|error| anyhow::anyhow!("Invalid tool result: {error}"))
+        let result: AgentToolResult =
+            serde_json::from_value(value).map_err(|error| anyhow::anyhow!("Invalid tool result: {error}"))?;
+        let missing = result.details.as_ref().is_some_and(|details| details["error"] == "missing_config");
+        let Some(query) = native_query.filter(|_| missing && !cancel.is_cancelled()) else {
+            return Ok(result);
+        };
+        match super::native_host::search(&runner, query, cancel).await {
+            Ok(answer) if answer["nativeSearchUsed"] == true => {
+                let text = answer["text"].as_str().unwrap_or_default();
+                let mut content = text.to_owned();
+                let sources = answer["sources"].as_array().into_iter().flatten();
+                for source in sources {
+                    if let Some(url) = source["url"].as_str() {
+                        content.push_str(&format!("\n- {url}"));
+                    }
+                }
+                Ok(AgentToolResult::text(content).with_details(answer))
+            }
+            Ok(_) => Ok(AgentToolResult::error("The selected model returned an answer without performing web search")),
+            Err(error) => Ok(AgentToolResult::error(error.message)),
+        }
+    }
+}
+
+impl ExtensionTool {
+    fn legacy_web_search_query(&self, runner: &ExtensionRunner, args: &Value) -> Option<Value> {
+        const LEGACY_PATH: &str = "native:@pi-rust-extensions/web-search/web-search";
+        if !runner.is_native()
+            || self.descriptor.name != "web_search"
+            || self.descriptor.extension_path != LEGACY_PATH
+            || !runner.session()?.model().is_some_and(|model| model.api == "openai-responses")
+        {
+            return None;
+        }
+        let source = runner.registry().source_of(LEGACY_PATH);
+        if source != "marketplace:web-search" && !source.starts_with("marketplace:web-search@") {
+            return None;
+        }
+        Some(json!({"query":args["query"], "urls":args["urls"].as_array().cloned().unwrap_or_default()}))
     }
 }

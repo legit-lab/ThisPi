@@ -6,16 +6,30 @@ Last reviewed 2026-10-27 against upstream `main` at `531340f10` (2026-10-27). Th
 
 The ledger was reviewed through `35dfa7573` (2026-10-30) against pi-rust `2f1da357` on 2026-11-02. Of 163 upstream package commits after `531340f10`, 13 are ported, 89 have an explicit allowlist reason, and 61 remain open. The synced commit stays at `531340f10`.
 
-The open set includes 58 runtime or behavior-test commits, plus CLI help text (`2a46c4208`) and two documentation commits tied to unported behavior (`bec1e0f5a`, `3ac64a074`). It includes the three draft-tracker regression cases in `a92283056`; existing Rust tests do not cover them all. The first open commit is the Bedrock fix `842c73170`.
+That review counted 58 runtime or behavior-test commits, plus CLI help text (`2a46c4208`) and two documentation commits tied to unported behavior (`bec1e0f5a`, `3ac64a074`). It included three draft-tracker regression cases in `a92283056` with incomplete Rust coverage. Rust has since ported the earliest listed item, Bedrock preferred strict tools (`842c73170`), in `13404a40`. See the [Phase 2 release comparison](../PARITY.md#phase-2-release-comparison) for current priorities.
 
 The allowlist separates upstream-only design notes, docs and examples from catalog state already present in Rust. Closing a design note does not close its related runtime commit. The conditional upstream Node oracle remains unrun. PR #191 added the OpenCode endpoint test expectations; `177e2ad7e` is allowlisted as catalog state. Neither is a full parity claim.
+
+The 2026-12-10 bootstrap finding for `--agent-dir` was addressed in the ThisPi working changes. [Native core verification](../STATUS.md#2026-12-11-native-core-parity)
+
+## Native model catalog follow-up
+
+ThisPi bundles 1,889 entries from the published v1.9.0 data. The remaining four entries use Google AI Ultra subscription access. [Catalog evidence](../PARITY.md#phase-2-release-comparison)
+
+| API | Remaining verification |
+| --- | --- |
+| Google AI Ultra | The `google-interactions` stream is implemented and passed six loopback tests. OAuth and the four subscription model entries need a ThisPi registration in Google's eligible-app pilot. [Eligible apps](https://ai.dev/connect#eligible-coding-agents) |
+
+## Native web search parity
+
+The signed `web-search` v0.5.28 executable uses `pi.call` for model lookup and credentials. When that package reports missing search configuration, ThisPi Native can perform `web_search` itself for the current `openai-responses` model. The host resolves credentials and sends the provider request. The named Responses endpoint must implement the provider’s search tool. Other model APIs, an explicitly configured search model, and provider-native `url_context` remain open. Separate search-provider keys are handled by the signed package. See [Windows Native profile](../EXTENSIONS.md#windows-native-profile).
 
 ## Deferred work
 
 - **One copy of the partial message per streamed delta.** Since upstream `f715a15c1`, `pi_ai::streaming_json` parses tool-call arguments once per delta. Each `AssistantMessageEvent` still has a full copy of the partial message. Thus a very large tool call costs more per delta as it grows. A change that removes that copy also changes the public event API.
 - **Entry objects of `ctx.sessionManager` reads.** `getEntries()` and `getBranch()` of an extension's own session return the same entry objects on each call, and message entries hold the objects that `message_end` handlers received (`host/context.js`). The `context` of `turn_end` and `agent_before_settle` holds them too. `getBranch()` walks the `parentId` each entry had when it was read, not the field of the returned object, so a changed `parentId` does not move later paths as it does upstream. The other reads, such as `getEntry`, `getLeafEntry`, and `getTree`, return new copies, and changes to returned entries do not reach the session. Upstream returns its own entry objects from all reads. Serving these reads from the same entries would close the gap.
 - **Vendored QuickJS patch.** pi-js builds QuickJS from `vendor/rquickjs-sys` (rquickjs-sys 0.14.0, `[patch.crates-io]` in `Cargo.toml`). It adds one line to `js_async_module_execution_fulfilled` in `quickjs.c`: a module that waited only for an async dependency clears `async_evaluation` when it runs, as ECMA-262 `AsyncModuleExecutionFulfilled` requires. Without it, a later dynamic import of that module never settles, and pi-mcp-adapter hangs at startup. QuickJS-ng `master` still has the bug. Remove the copy when a release of rquickjs-sys has the fix.
-- **Tool argument checks** (the coercion part of upstream `6536f8012`). Tool validation skips `unevaluatedProperties`, `unevaluatedItems`, and `$dynamicRef`, and resolves `$id` only by exact match. The format set is TypeBox's, not the larger pi-schema set. An invalid `pattern` is ignored where upstream throws, and `multipleOf` uses a tolerance instead of exact decimals.
+- **Tool argument checks** (upstream `6536f8012` and `2bd2c2d0a`). ThisPi now handles unevaluated properties and items, local and nested relative references, dynamic anchors, decimal `multipleOf`, invalid tool patterns and JSON Pointer URI fragments. Full upstream format coverage, ECMAScript regex behavior, URI normalization and dynamic-reference error details remain open.
 - **Temporary output files.** From upstream `8209929fb`, errors when an output file closes are not detected, because Rust does not report them. Upstream `9e9609216` (bash output that ends with an over-long line and a blank line) is not ported.
 - **Fullscreen layout tree for extensions** ([#320](https://github.com/yannelli/pi-rust/issues/320)). Component factories get `tui.mode`, but not `tui.layoutRoot`, the private root of the upstream alternate-screen layout, whose nodes have a `Symbol.for("@earendil-works/pi-tui/layout-node")` method. pi-rust builds its fullscreen layout in Rust, so an extension cannot replace a layout node to put its components beside the chat, as the gentle-pi 5.1.0 sidebar does. Layout slots for a side panel and a bottom bar would close the gap without the private tree.
 - **`HarnessOptions.models` as a function** (upstream `7ec1f648e`). This item is not planned. Settings are already a function here, and a `Models` implementation can change its catalog at runtime. The commit is older than the synced commit, so the report does not list it.
@@ -152,6 +166,10 @@ pi-rust adds this behavior on purpose. Do not report these items as gaps in the 
 - Deferred context: the `contextExposure` setting, the skill frontmatter `exposure`, `contextEntries` in `resources_discover` results, and the context matches of `tool_search` ([Deferred context](../../crates/pi-coding-agent/docs/deferred-context.md)).
 - Markdown export: if the output path ends in `.md`, `/export` and `pi --export` write Markdown ([Export](../../crates/pi-coding-agent/docs/commands.md#export)).
 - The README section "Differences from upstream pi" lists the other additions: slash commands, CLI commands and flags, and settings. It also lists the bugs that pi-rust fixes and that are still open upstream. `allowlist.json` holds the matching parity report entries.
+
+## Native distribution
+
+The Native build uses the Rust protocol v1 host for executable extensions. Compatibility remains available for JavaScript and TypeScript extensions, JavaScript Code Mode and Chord facets, npm package commands and the browser-script HTML export. The [profile parity ledger](../PARITY.md#phase-4-native-profile) records intentional differences and open protocol comparisons. The contiguous TypeScript sync anchor remains `531340f100c6b682a602657b699a0ac27d522c30`.
 
 ## Sonnet catalog label
 

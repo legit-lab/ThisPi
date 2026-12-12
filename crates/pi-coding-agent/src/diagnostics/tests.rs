@@ -204,8 +204,9 @@ fn issue_url_prefills_the_pi_rust_issue_form_without_private_report_files() {
         session_jsonl: Some("{\"type\":\"session\"}\n".into()),
         summary: Some("private summary".into()),
     };
-    let url = url::Url::parse(&bug_report_issue_url(&bundle, "pi-bug-report-r1.zip")).unwrap();
-    assert_eq!(url.as_str().split('?').next(), Some("https://github.com/yannelli/pi-rust/issues/new"));
+    let url =
+        url::Url::parse(&bug_report_issue_url(&bundle, "pi-bug-report-r1.zip", "fixtures/ThisPi").unwrap()).unwrap();
+    assert_eq!(url.as_str().split('?').next(), Some("https://github.com/fixtures/ThisPi/issues/new"));
     let query: BTreeMap<String, String> = url.query_pairs().into_owned().collect();
     assert_eq!(query["title"], "Crash on /tree");
     let body = &query["body"];
@@ -217,13 +218,14 @@ fn issue_url_prefills_the_pi_rust_issue_form_without_private_report_files() {
     }
 
     let long = BugReportBundle { metadata: json!({"id": "r3", "hint": "é".repeat(5000)}), ..bundle.clone() };
-    let url = bug_report_issue_url(&long, "pi-bug-report-r3.zip");
+    let url = bug_report_issue_url(&long, "pi-bug-report-r3.zip", "fixtures/ThisPi").unwrap();
     assert!(url.len() < 8000, "{}", url.len());
     let query: BTreeMap<String, String> = url::Url::parse(&url).unwrap().query_pairs().into_owned().collect();
     assert!(query["body"].starts_with(&format!("{}\n\n- Report ID: `r3`", "é".repeat(750))));
 
     let empty = BugReportBundle { metadata: json!({"id": "r2"}), ..bundle };
-    let url = url::Url::parse(&bug_report_issue_url(&empty, "pi-bug-report-r2.zip")).unwrap();
+    let url =
+        url::Url::parse(&bug_report_issue_url(&empty, "pi-bug-report-r2.zip", "fixtures/ThisPi").unwrap()).unwrap();
     let query: BTreeMap<String, String> = url.query_pairs().into_owned().collect();
     assert!(!query.contains_key("title"));
     assert!(query["body"].starts_with("<!-- What went wrong? -->\n\n- Report ID: `r2`\n"));

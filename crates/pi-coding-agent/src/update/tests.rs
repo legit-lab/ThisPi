@@ -39,7 +39,7 @@ async fn release_server(tag: &'static str, binary: &'static [u8], corrupt: bool)
     let server = TestServer::start(move |request| {
         let base = base.lock().unwrap().clone();
         match request.path() {
-            "/repos/yannelli/pi-rust/releases/latest" => {
+            "/repos/fixtures/ThisPi/releases/latest" => {
                 assert!(request.header("user-agent").unwrap().starts_with("pi/"));
                 assert_eq!(request.header("accept"), Some("application/vnd.github+json"));
                 TestReply::json(&json!({"tag_name": tag, "prerelease": false, "body": "## Notes", "assets": [
@@ -57,9 +57,27 @@ async fn release_server(tag: &'static str, binary: &'static [u8], corrupt: bool)
     server
 }
 
+#[tokio::test]
+async fn local_install_without_repository_makes_no_release_request() {
+    let server = release_server("v1.1.0", b"fixture", false).await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut options = options(&server, &dir.path().join("pi"), "1.0.0");
+    options.source.repo.clear();
+    assert_eq!(
+        plan_self_update(&options.source, &options.current_version, true, &options.cancel).await,
+        Err(UpdateError::Unsupported(super::release::NO_RELEASE_REPOSITORY.into()))
+    );
+    assert!(server.requests().is_empty());
+}
+
 fn options(server: &TestServer, executable: &Path, current: &str) -> SelfUpdateOptions {
     SelfUpdateOptions {
-        source: ReleaseSource { api_url: server.url.clone(), repo: GITHUB_REPO.into(), client: client(), token: None },
+        source: ReleaseSource {
+            api_url: server.url.clone(),
+            repo: "fixtures/ThisPi".into(),
+            client: client(),
+            token: None,
+        },
         current_version: current.into(),
         force: false,
         executable: executable.to_path_buf(),
@@ -107,6 +125,51 @@ async fn up_to_date_installs_are_left_alone_unless_forced() {
     let forced = SelfUpdateOptions { force: true, ..options(&server, &executable, "0.3.0") };
     run_self_update(&forced).await.unwrap();
     assert_eq!(std::fs::read(&executable).unwrap(), b"new binary");
+}
+
+#[tokio::test]
+async fn custom_update_is_version_gated_and_checks_the_installed_version() {
+    use crate::packages::{CommandRunner, CommandSpec};
+
+    struct Updater(&'static str);
+
+    #[async_trait::async_trait]
+    impl CommandRunner for Updater {
+        async fn run(&self, spec: &CommandSpec) -> anyhow::Result<()> {
+            assert_eq!(spec.program, "custom updater");
+            assert_eq!(spec.args, ["pi-coding-agent@0.3.0"]);
+            anyhow::ensure!(self.0 != "failed", "updater failed");
+            Ok(())
+        }
+
+        async fn capture(&self, spec: &CommandSpec) -> anyhow::Result<String> {
+            assert_eq!(spec.args, ["--version"]);
+            Ok(if spec.program == "pi" { self.0 } else { "0.2.0" }.into())
+        }
+    }
+
+    let server = release_server("v0.3.0", b"unused", false).await;
+    let dir = tempfile::tempdir().unwrap();
+    let executable = installed(dir.path());
+    let args = || vec!["custom updater".into(), "{installSpec}".into()];
+    let mut out = Vec::new();
+    custom::run_with(&options(&server, &executable, "0.3.0"), args(), &Updater("failed"), &mut out).await.unwrap();
+    assert_eq!(String::from_utf8(out).unwrap(), "pi is already up to date (v0.3.0)\n");
+
+    let options = options(&server, &executable, "0.2.0");
+    let mut out = Vec::new();
+    custom::run_with(&options, args(), &Updater("0.3.0"), &mut out).await.unwrap();
+    assert!(String::from_utf8(out).unwrap().ends_with("Updated pi from 0.2.0 to 0.3.0\n"));
+
+    let mut out = Vec::new();
+    custom::run_with(&options, args(), &Updater("0.2.0"), &mut out).await.unwrap();
+    assert!(String::from_utf8(out).unwrap().ends_with("`pi --version` reports 0.2.0, not 0.3.0.\n"));
+    assert_eq!(
+        custom::run_with(&options, args(), &Updater("failed"), &mut Vec::new()).await.unwrap_err().to_string(),
+        "updater failed"
+    );
+    assert!(server.requests().iter().all(|request| !request.path().starts_with("/download/")));
+    assert_eq!(std::fs::read(&executable).unwrap(), b"old binary");
 }
 
 #[tokio::test]

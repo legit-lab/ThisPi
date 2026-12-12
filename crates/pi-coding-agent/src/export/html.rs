@@ -1,25 +1,34 @@
-//! Self-contained HTML export (upstream `core/export-html/index.ts`). The template, its CSS and
-//! JavaScript, and the vendored marked, marked-cjk-friendly, and highlight.js run in the
-//! viewer's browser.
+//! Self-contained HTML export: the upstream interactive viewer in Compatibility and a static
+//! transcript in Native.
 
 use std::path::{Path, PathBuf};
 
 use anyhow::bail;
+#[cfg(feature = "compatibility")]
 use base64::Engine;
 use serde_json::{Map, Value};
 
+#[cfg(feature = "compatibility")]
 use super::json::stringify;
 use super::session_file::SessionSnapshot;
 use super::theme::ExportTheme;
-use super::tool_renderer::{RenderedTools, ToolHtmlRenderer, pre_render_custom_tools};
+#[cfg(feature = "compatibility")]
+use super::tool_renderer::pre_render_custom_tools;
+use super::tool_renderer::{RenderedTools, ToolHtmlRenderer};
 
 pub const APP_NAME: &str = "pi";
 
+#[cfg(feature = "compatibility")]
 const TEMPLATE_HTML: &str = include_str!("assets/template.html");
+#[cfg(feature = "compatibility")]
 const TEMPLATE_CSS: &str = include_str!("assets/template.css");
+#[cfg(feature = "compatibility")]
 const TEMPLATE_JS: &str = include_str!("assets/template.js");
+#[cfg(feature = "compatibility")]
 const MARKED_JS: &str = include_str!("assets/vendor/marked.min.js");
+#[cfg(feature = "compatibility")]
 const MARKED_CJK_FRIENDLY_JS: &str = include_str!("assets/vendor/marked-cjk-friendly.min.js");
+#[cfg(feature = "compatibility")]
 const HIGHLIGHT_JS: &str = include_str!("assets/vendor/highlight.min.js");
 
 /// A tool definition shown in the export header (`name`, `description`, `parameters`).
@@ -49,11 +58,11 @@ pub struct HtmlExportOptions<'a> {
     pub theme: ExportTheme,
     pub system_prompt: Option<String>,
     pub tools: Option<Vec<ExportTool>>,
-    /// Renders custom (non-template) tools; results are embedded as `renderedTools`.
+    /// Renders custom tools in Compatibility. Native renders the original tool content.
     pub tool_renderer: Option<&'a dyn ToolHtmlRenderer>,
 }
 
-/// The JSON object embedded (base64) in the page.
+/// The session data embedded in the export.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SessionData {
     pub header: Map<String, Value>,
@@ -96,6 +105,7 @@ impl SessionData {
 /// JavaScript `String.prototype.replace` with a string pattern: first match only, and
 /// `$$`, `$&`, `` $` ``, `$'` in the replacement are expanded. Upstream relies on it, so
 /// the vendored scripts come out with those sequences rewritten.
+#[cfg(any(feature = "compatibility", test))]
 pub fn js_replace_first(haystack: &str, pattern: &str, replacement: &str) -> String {
     let Some(position) = haystack.find(pattern) else { return haystack.to_string() };
     let (before, after) = (&haystack[..position], &haystack[position + pattern.len()..]);
@@ -121,6 +131,7 @@ pub fn js_replace_first(haystack: &str, pattern: &str, replacement: &str) -> Str
 }
 
 /// Build the HTML page for the session data (upstream `generateHtml`).
+#[cfg(feature = "compatibility")]
 pub fn generate_html(data: &SessionData, theme: &ExportTheme) -> String {
     let [body_bg, container_bg, info_bg] = theme.backgrounds();
     let session_json = stringify(&data.to_json());
@@ -137,6 +148,12 @@ pub fn generate_html(data: &SessionData, theme: &ExportTheme) -> String {
     html = js_replace_first(&html, "{{MARKED_JS}}", MARKED_JS);
     html = js_replace_first(&html, "{{MARKED_CJK_FRIENDLY_JS}}", MARKED_CJK_FRIENDLY_JS);
     js_replace_first(&html, "{{HIGHLIGHT_JS}}", HIGHLIGHT_JS)
+}
+
+/// Build a self-contained transcript without browser scripts.
+#[cfg(not(feature = "compatibility"))]
+pub fn generate_html(data: &SessionData, theme: &ExportTheme) -> String {
+    super::native_html::generate(data, theme)
 }
 
 /// Remove `ESC [ params m` sequences.
@@ -191,6 +208,7 @@ pub fn export_session_html(
         bail!("Nothing to export yet - start a conversation first");
     }
     let snapshot = SessionSnapshot::load(session_file)?;
+    #[cfg(feature = "compatibility")]
     let rendered_tools = options
         .tool_renderer
         .map(|renderer| pre_render_custom_tools(&snapshot.entries, renderer))
@@ -198,6 +216,7 @@ pub fn export_session_html(
     let data = SessionData {
         system_prompt: options.system_prompt.clone(),
         tools: options.tools.clone(),
+        #[cfg(feature = "compatibility")]
         rendered_tools,
         ..SessionData::from_snapshot(snapshot)
     };

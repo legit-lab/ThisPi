@@ -2,7 +2,7 @@
 //! themes, configuration, message helpers, built-in tool info, the model catalog, providers,
 //! virtual models, MCP servers, and stream sinks.
 
-use pi_js::{HostValue, JsError};
+use super::values::{HostError as JsError, HostValue};
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
@@ -205,6 +205,7 @@ pub(crate) fn sync(runner: &ExtensionRunner, op: &str, args: &Args) -> Result<Ho
             runner.register_provider(&args.str(0)?, args.json(1), &args.str(2)?).map_err(error)?;
             Value::Null
         }
+        #[cfg(feature = "compatibility")]
         "provider.registerNative" | "provider.nativeModels" | "provider.deviceId" => {
             super::native_provider::sync(runner, &op["provider.".len()..], args)?
         }

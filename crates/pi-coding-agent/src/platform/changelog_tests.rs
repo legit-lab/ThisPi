@@ -1,6 +1,6 @@
 use super::*;
 
-const UPSTREAM: ChangelogRepo = ChangelogRepo {
+const UPSTREAM: ChangelogRepo<'static> = ChangelogRepo {
     github_repo: "earendil-works/pi",
     link_base_path: "packages/coding-agent",
     legacy_repo_urls: &["https://github.com/badlogic/pi-mono", "https://github.com/earendil-works/pi-mono"],
@@ -105,15 +105,16 @@ fn canonicalizes_old_repository_urls_without_changing_external_links() {
 }
 
 #[test]
-fn pi_rust_links_resolve_from_the_repository_root() {
-    let markdown = "![logo](assets/) [up](../x.md) [commit](https://github.com/yannelli/pi-rust/blob/main/src/lib.rs)";
+fn distribution_links_resolve_from_the_repository_root() {
+    let repo = ChangelogRepo { github_repo: "fixtures/ThisPi", link_base_path: "", legacy_repo_urls: &[] };
+    let markdown = "![logo](assets/) [up](../x.md) [commit](https://github.com/fixtures/ThisPi/blob/main/src/lib.rs)";
     assert_eq!(
-        normalize_changelog_links(markdown, "v0.2.0"),
-        "![logo](https://github.com/yannelli/pi-rust/tree/v0.2.0/assets/) [up](../x.md) \
-         [commit](https://github.com/yannelli/pi-rust/blob/v0.2.0/src/lib.rs)"
+        normalize_changelog_links_in(markdown, "v0.2.0", &repo),
+        "![logo](https://github.com/fixtures/ThisPi/tree/v0.2.0/assets/) [up](../x.md) \
+         [commit](https://github.com/fixtures/ThisPi/blob/v0.2.0/src/lib.rs)"
     );
     assert_eq!(
-        normalize_changelog_links("[Docs](docs/caf\u{e9}.md?plain=1)", "0.2.0"),
-        "[Docs](https://github.com/yannelli/pi-rust/blob/v0.2.0/docs/caf%C3%A9.md?plain=1)"
+        normalize_changelog_links_in("[Docs](docs/caf\u{e9}.md?plain=1)", "0.2.0", &repo),
+        "[Docs](https://github.com/fixtures/ThisPi/blob/v0.2.0/docs/caf%C3%A9.md?plain=1)"
     );
 }

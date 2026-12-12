@@ -121,6 +121,45 @@ fn collects_the_abandoned_branch_and_budgets_newest_first() {
     assert!(preparation.file_ops.edited.contains("b.rs"));
 }
 
+#[tokio::test]
+async fn branch_summary_applies_the_latest_context_edits_before_budgeting() {
+    let mut session = memory();
+    let root = session.append_message(&user("initial prompt")).unwrap();
+    session.append_compaction("existing compaction summary", &root, 100).unwrap();
+    let compaction = session.leaf_id().unwrap().to_string();
+    session.branch_with_summary(Some(&compaction), "existing branch summary", None, None, None).unwrap();
+    let hidden = session.append_message(&tool_call_message("read", "secret.txt")).unwrap();
+    let rewritten = session.append_message(&assistant(&"old attempt".repeat(500))).unwrap();
+    let note = session
+        .append_custom_message_entry("note", pi_ai::UserContent::Text("private".into()), Some(true), None)
+        .unwrap();
+    session.append_context_edit(&rewritten, None).unwrap();
+    session.append_context_edit(&rewritten, Some(json!("rewritten"))).unwrap();
+    session.append_context_edit(&hidden, None).unwrap();
+    session.append_context_edit(&note, Some(json!("edited note"))).unwrap();
+
+    let branch = session.get_branch(None);
+    let preparation = prepare_branch_entries(&branch, 6);
+    let messages = preparation.messages.iter().map(text).collect::<Vec<_>>();
+    assert_eq!(messages, ["rewritten", "edited note"]);
+    assert!(preparation.file_ops.read.is_empty());
+
+    let provider = FauxProvider::new([FauxResponse::text("summary")]);
+    let stream_fn: StreamFn = {
+        let provider = provider.clone();
+        Arc::new(move |model, context, opts| provider.stream(model, context, opts))
+    };
+    let result = generate_branch_summary(&branch, &FauxProvider::model(), &options(stream_fn)).await;
+    assert!(result.summary.is_some(), "{:?}", result.error);
+    let prompt = text(provider.requests()[0].messages.last().unwrap());
+    for included in ["rewritten", "edited note", "existing compaction summary", "existing branch summary"] {
+        assert!(prompt.contains(included), "missing {included:?} in {prompt}");
+    }
+    for excluded in ["old attempt", "private", "secret.txt"] {
+        assert!(!prompt.contains(excluded), "found {excluded:?} in {prompt}");
+    }
+}
+
 fn tool_call_message(name: &str, path: &str) -> pi_ai::Message {
     let mut message = assistant("");
     if let pi_ai::Message::Assistant(assistant) = &mut message {

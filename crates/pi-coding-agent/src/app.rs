@@ -21,7 +21,7 @@ use crate::config::home_dir;
 use crate::resources::paths::{is_local_path, resolve_path};
 use crate::resources::trust::{
     DefaultProjectTrust, ProjectTrustRequest, ProjectTrustResolution, ProjectTrustStore, apply_project_trust_choice,
-    resolve_project_trust,
+    has_trust_requiring_project_resources, resolve_deferred_project_trust, resolve_required_project_trust,
 };
 use crate::session::SessionManager;
 use crate::settings::{SettingsManager, SettingsOptions};
@@ -169,17 +169,24 @@ impl TrustCache {
         agent_dir: &Path,
         trust_prompt: Option<&TrustPromptFn>,
         trust_ui: Option<&crate::agent_session::TrustUi>,
-    ) -> (bool, Vec<RuntimeDiagnostic>) {
+    ) -> (bool, bool, Vec<RuntimeDiagnostic>) {
         if let Some(settings) = &options.settings {
-            return (settings.is_project_trusted(), Vec::new());
+            return (settings.is_project_trusted(), false, Vec::new());
         }
         if let Some(trusted) = lock(&self.decided).get(cwd) {
-            return (*trusted, Vec::new());
+            return (*trusted, false, Vec::new());
         }
         let global = SettingsManager::create(cwd, agent_dir, SettingsOptions { project_trusted: false });
-        let home = home_dir();
-        let needs_decision = options.project_trust_override.is_none()
-            && crate::resources::trust::has_trust_requiring_project_resources(cwd, &home);
+        let home = options.resources.home.clone().unwrap_or_else(home_dir);
+        let needs_decision = options.project_trust_override.is_none();
+        if needs_decision && !has_trust_requiring_project_resources(cwd, &home) {
+            return match resolve_deferred_project_trust(cwd, agent_dir, &global) {
+                Ok(trusted) => (trusted, true, Vec::new()),
+                Err(error) => {
+                    (false, true, vec![RuntimeDiagnostic::warning(format!("Could not read project trust: {error:#}"))])
+                }
+            };
+        }
         let (extension_decision, mut diagnostics) = match (needs_decision, trust_ui) {
             (false, _) => (None, Vec::new()),
             (true, None) => extensions::trust_decision(options, cwd, agent_dir).await,
@@ -196,7 +203,7 @@ impl TrustCache {
             extension_decision,
             has_ui: trust_prompt.is_some(),
         };
-        let trusted = match (resolve_project_trust(&self.store, &request), trust_prompt) {
+        let trusted = match (resolve_required_project_trust(&self.store, &request), trust_prompt) {
             (Ok(ProjectTrustResolution::Decided(trusted)), _) => trusted,
             (Ok(ProjectTrustResolution::Prompt(prompt)), Some(ask)) => {
                 let choice = ask(prompt).await;
@@ -212,7 +219,7 @@ impl TrustCache {
             }
         };
         lock(&self.decided).insert(cwd.to_path_buf(), trusted);
-        (trusted, diagnostics)
+        (trusted, false, diagnostics)
     }
 }
 
@@ -221,7 +228,7 @@ async fn create_runtime_parts(
     trust: &TrustCache,
     target: RuntimeTarget,
 ) -> anyhow::Result<RuntimeParts> {
-    let (project_trusted, trust_diagnostics) = trust
+    let (project_trusted, trust_deferred, trust_diagnostics) = trust
         .project_trusted(
             options,
             &target.cwd,
@@ -244,6 +251,9 @@ async fn create_runtime_parts(
         resources,
     })
     .await;
+    if trust_deferred {
+        services.resources().defer_project_trust();
+    }
     let mut diagnostics: Vec<RuntimeDiagnostic> = trust_diagnostics;
     diagnostics.extend(services.diagnostics.iter().cloned());
     // Extensions load before the model is chosen, so `--model` can name a provider they register.
@@ -300,7 +310,7 @@ async fn create_runtime_parts(
 /// Flags the extensions of `cwd` register, for `--help`.
 pub async fn extension_help_flags(options: &AppOptions, cwd: &Path) -> Vec<crate::cli::HelpFlag> {
     let trust = TrustCache { store: ProjectTrustStore::new(&options.agent_dir), decided: Mutex::default() };
-    let (project_trusted, _) = trust.project_trusted(options, cwd, &options.agent_dir, None, None).await;
+    let (project_trusted, _, _) = trust.project_trusted(options, cwd, &options.agent_dir, None, None).await;
     let services = create_agent_session_services(CreateServicesOptions {
         cwd: cwd.to_path_buf(),
         agent_dir: options.agent_dir.clone(),

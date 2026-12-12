@@ -18,7 +18,7 @@ use crate::tools::{DEFAULT_TOOLS, tool_info};
 use pi_codemode::TOOL_SEARCH_TOOL_NAME;
 
 const PREAMBLE: &str = "You are an expert coding assistant operating inside pi, a coding agent harness. You help users by reading files, executing commands, editing code, and writing new files.";
-const DOCS: &str = "Pi documentation (read only when the user asks about pi itself): this is pi-rust, a Rust port of the pi coding agent. See https://github.com/yannelli/pi-rust for usage, configuration, skills, prompt templates, and supported providers.";
+const DOCS: &str = "ThisPi documentation (read only when the user asks about ThisPi): see docs/INDEX.md in the ThisPi source checkout for configuration, usage, providers, and extensions. The CLI command is pi.";
 
 /// Ordered `(name, text)` sections. `preamble` is untagged; every other section is wrapped
 /// in a tag of its name so later updates can name it.

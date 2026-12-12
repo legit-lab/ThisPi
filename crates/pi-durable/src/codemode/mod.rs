@@ -21,9 +21,10 @@ use std::sync::Arc;
 use futures::future::BoxFuture;
 use pi_chord::Context;
 use pi_codemode::{
-    CodemodeModels, CodemodeRun, CodemodeRunOptions, CodemodeSandbox, SandboxError, codemode_constrained_sampling,
+    CODEMODE_COMPATIBILITY, CodemodeModels, CodemodeRun, CodemodeRunOptions, CodemodeSandbox, SandboxError,
+    codemode_constrained_sampling, codemode_input_source, codemode_schema,
 };
-use serde_json::{Value, json};
+use serde_json::Value;
 
 pub use describe::{CodemodeNamespace, DEFAULT_CODEMODE_INLINE_BUDGET, codemode_description, codemode_section};
 pub use details::{CodemodeNestedCall, CodemodeNestedCallStatus, CodemodeToolDetails};
@@ -42,7 +43,7 @@ use crate::harness::{
 
 /// Version of everything in this module that turns stored results into what a script sees: result mapping, globals,
 /// start data. Bump it when that changes, so a call started before an upgrade is not replayed by different code.
-pub const CODEMODE_MODULE_VERSION: u32 = 2;
+pub const CODEMODE_MODULE_VERSION: u32 = if CODEMODE_COMPATIBILITY { 2 } else { 3 };
 
 pub const CODEMODE_TOOL_NAME: &str = "codemode";
 
@@ -118,14 +119,6 @@ impl CodemodeToolOptions {
 /// The result's limits: outputs are bounded by the script's own token budget; these only stop a runaway.
 const OUTPUT_LIMITS: output::Limits = output::Limits { max_bytes: 4 * 1024 * 1024, max_lines: 100_000 };
 
-fn codemode_parameters() -> Value {
-    json!({
-        "type": "object",
-        "properties": { "code": { "type": "string", "description": "Raw JavaScript source." } },
-        "required": ["code"],
-    })
-}
-
 /// The code mode tool. Scripts call the conversation's callable tools as `tools.<name>(args)`.
 pub fn create_codemode_tool(options: CodemodeToolOptions) -> ToolRegistration {
     let description = codemode_description(options.models.is_some());
@@ -135,20 +128,19 @@ pub fn create_codemode_tool(options: CodemodeToolOptions) -> ToolRegistration {
         max_lines: Some(OUTPUT_LIMITS.max_lines),
         retain: None,
     };
-    let mut tool = define_tool(CODEMODE_TOOL_NAME, description, codemode_parameters(), move |args, api, context| {
+    let mut tool = define_tool(CODEMODE_TOOL_NAME, description, codemode_schema(), move |args, api, context| {
         let options = options.clone();
         async move {
-            let Some(Value::String(code)) = args.get("code") else {
-                return Err(DurableError::type_error("codemode expects a code string"));
-            };
-            run::execute(options, api, context, code).await
+            let code = codemode_input_source(&args).map_err(|error| DurableError::type_error(error.0))?;
+            run::execute(options, api, context, &code).await
         }
     })
     .with_output_limits(limits)
     .with_callers(vec![ToolCaller::Model])
     .with_replay(ToolReplay::Safe);
     // Capable models write the script as raw text instead of a JSON-escaped string; pi-ai applies it only for them.
-    tool.tool.constrained_sampling = Some(codemode_constrained_sampling());
+    let sampling = codemode_constrained_sampling();
+    tool.tool.constrained_sampling = (!sampling.is_null()).then_some(sampling);
     tool
 }
 
@@ -157,8 +149,10 @@ pub fn create_codemode_tool(options: CodemodeToolOptions) -> ToolRegistration {
 pub fn create_codemode_extension(options: CodemodeToolOptions) -> Extension {
     let (namespaces, budget) = (options.namespaces.clone(), options.inline_budget);
     let mut extension = Extension::new("codemode").tool(create_codemode_tool(options.clone()));
-    for tool in options.models.map(create_model_tools).unwrap_or_default() {
-        extension = extension.tool(tool);
+    if CODEMODE_COMPATIBILITY {
+        for tool in options.models.map(create_model_tools).unwrap_or_default() {
+            extension = extension.tool(tool);
+        }
     }
     let render = move |input: crate::harness::PromptInput, _| {
         // Deferred tools are found with `searchTools()`, as the coding agent leaves them out too.

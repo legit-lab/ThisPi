@@ -158,7 +158,7 @@ pub struct CodemodeSuccess {
 
 /// In a [`CodemodeSandbox::start`](super::CodemodeSandbox::start) run: the result the VM was processing
 /// when the script finished (0: its first run) and the calls issued by then.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CodemodeDuring {
     pub seq: u64,
     pub issued: u64,

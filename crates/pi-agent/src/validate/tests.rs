@@ -178,6 +178,21 @@ fn matches_the_upstream_probes() {
             ok(json!({"n": 1.1})),
         ),
         (
+            object(json!({"n": {"type": "number", "multipleOf": 0.01}}), json!({})),
+            json!({"n": 1.1000000000001}),
+            reject("- n: expected a multiple of 0.01"),
+        ),
+        (
+            object(json!({"n": {"type": "number", "multipleOf": 0.0001}}), json!({})),
+            json!({"n": 0.0075}),
+            ok(json!({"n": 0.0075})),
+        ),
+        (
+            object(json!({"path": {"type": "string", "format": "json-pointer-uri-fragment"}}), json!({})),
+            json!({"path": "#/a b"}),
+            reject("- path: expected format json-pointer-uri-fragment"),
+        ),
+        (
             object(json!({"a": {"type": "array", "uniqueItems": true}}), json!({})),
             json!({"a": [{"x": 1, "y": 2}, {"y": 2, "x": 1}]}),
             reject("- a: expected unique items"),

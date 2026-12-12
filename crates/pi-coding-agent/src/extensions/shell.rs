@@ -27,8 +27,8 @@ use file_operations::JsFileOperations;
 
 /// Forward output chunks to the JavaScript callback `key`, in order.
 fn data_forwarder(runner: &Arc<ExtensionRunner>, key: u64) -> ShellDataCallback {
+    let Ok(host) = runner.host().cloned() else { return Arc::new(|_| {}) };
     let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel::<String>();
-    let host = runner.host().clone();
     tokio::spawn(async move {
         while let Some(chunk) = receiver.recv().await {
             let _ = host.call_method("invokeCallback", vec![json!(key).into(), json!(chunk).into()]).await;
@@ -74,7 +74,7 @@ impl ShellOperations for JsShellOperations {
             json!(cwd.display().to_string()).into(),
             exec_options.into(),
         ];
-        let result = runner.host().call_method("invokeCallback", call).await;
+        let result = runner.call("invokeCallback", call).await;
         lock(&runner.data).remove(&data_key);
         runner.release_signal(signal);
         if options.cancel.is_cancelled() {
@@ -92,7 +92,9 @@ fn spawn_hook(runner: &Arc<ExtensionRunner>, key: u64) -> crate::tools::ShellSpa
         let Some(runner) = weak.upgrade() else { return context };
         let value = json!({"command": context.command, "cwd": context.cwd.display().to_string(), "env": context.env});
         let call = vec![json!(key).into(), value.into()];
-        let result = runner.host().blocking_call_method_within("invokeCallback", call, Duration::from_secs(5));
+        let result = runner
+            .host()
+            .and_then(|host| host.blocking_call_method_within("invokeCallback", call, Duration::from_secs(5)));
         let Ok(HostValue::Json(changed)) = result else { return context };
         ShellSpawnContext {
             command: changed["command"].as_str().map_or(context.command.clone(), str::to_string),

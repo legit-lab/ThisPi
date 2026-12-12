@@ -38,6 +38,16 @@ pub struct SourceInfo {
     pub origin: SourceOrigin,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_dir: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changelog_path: Option<String>,
+}
+
+impl SourceInfo {
+    pub(crate) fn package_key(&self) -> String {
+        let source = serde_json::Value::from(self.source.as_str());
+        let scope = serde_json::json!(self.scope);
+        format!(r#"{{"source":{source},"scope":{scope}}}"#)
+    }
 }
 
 /// Metadata of a resolved resource path, before it becomes a [`SourceInfo`].
@@ -50,12 +60,14 @@ pub struct PathMetadata {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_dir: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changelog_path: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub package_root: Option<PathBuf>,
 }
 
 impl PathMetadata {
     pub fn new(source: &str, scope: SourceScope, origin: SourceOrigin) -> Self {
-        Self { source: source.into(), scope, origin, base_dir: None, package_root: None }
+        Self { source: source.into(), scope, origin, base_dir: None, changelog_path: None, package_root: None }
     }
 
     pub fn with_base_dir(mut self, base_dir: impl Into<PathBuf>) -> Self {
@@ -114,6 +126,7 @@ pub fn create_source_info(path: &str, metadata: &PathMetadata) -> SourceInfo {
         scope: metadata.scope,
         origin: metadata.origin,
         base_dir: metadata.base_dir.as_ref().map(|dir| dir.display().to_string()),
+        changelog_path: metadata.changelog_path.as_ref().map(|path| path.display().to_string()),
     }
 }
 
@@ -130,6 +143,7 @@ pub fn create_synthetic_source_info(
         scope: scope.unwrap_or_default(),
         origin: SourceOrigin::TopLevel,
         base_dir: base_dir.map(|dir| dir.display().to_string()),
+        changelog_path: None,
     }
 }
 

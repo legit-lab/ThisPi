@@ -27,6 +27,13 @@ pub const BUILTIN_SLASH_COMMANDS: &[(&str, &str, Option<&str>)] = &[
     ("bug", "Report a bug to the pi-rust developers", Some("<description>")),
     ("copy", "Copy last agent message to clipboard", None),
     ("name", "Set session display name", None),
+    ("sidebar", "Toggle the workspace sidebar or enter fullscreen", None),
+    (
+        "swarm",
+        "Start or manage an Antigravity-style agent swarm",
+        Some("<task|status|board|overview|feedback|inspect|kill|stop>"),
+    ),
+    ("todos", "Show the current session’s tasks", None),
     ("session", "Show session info and stats", None),
     ("changelog", "Show changelog entries", None),
     ("hotkeys", "Show all keyboard shortcuts", None),
@@ -43,6 +50,11 @@ pub const BUILTIN_SLASH_COMMANDS: &[(&str, &str, Option<&str>)] = &[
     ("new", "Start a new session", None),
     ("clear", "Clear visible chat and keep the current session context", None),
     ("compact", "Manually compact the session context", None),
+    (
+        "compactv2",
+        "Fast OpenCode v2 cache-preserving compaction",
+        Some("[instructions|status|auto|background|thinking|keep|reserve|lead|model|reset]"),
+    ),
     ("init", "Write or improve the project's AGENTS.md", Some("<instructions>")),
     ("resume", "Resume another session", None),
     ("undo", "Restore files the agent's edit and write tools changed in the last prompt", None),
@@ -115,6 +127,32 @@ fn fast_completions(prefix: &str) -> Option<Vec<AutocompleteItem>> {
     (!filtered.is_empty()).then(|| filtered.into_iter().map(|value| AutocompleteItem::new(value, value)).collect())
 }
 
+fn compact_v2_completions(prefix: &str) -> Option<Vec<AutocompleteItem>> {
+    let items = vec![
+        ("status", "Show CompactV2 settings and precompute state"),
+        ("help", "Show CompactV2 commands"),
+        ("auto on", "Route auto-compaction through CompactV2"),
+        ("auto off", "Restore native Pi auto-compaction"),
+        ("background on", "Enable background precompute"),
+        ("background off", "Disable background precompute"),
+        ("thinking low", "Use low thinking for summaries (default)"),
+        ("thinking off", "Disable thinking for summaries"),
+        ("thinking minimal", "Use minimal thinking for summaries"),
+        ("thinking medium", "Use medium thinking for summaries"),
+        ("thinking high", "Use high thinking for summaries"),
+        ("thinking inherit", "Use active session thinking level"),
+        ("keep 15000", "Keep 15000 recent tokens verbatim"),
+        ("reserve auto", "Use automatic reserve headroom (15% / min 16k)"),
+        ("lead 60000", "Start precompute 60000 tokens before ceiling"),
+        ("model inherit", "Summarize with the active model (warm cache)"),
+        ("reset", "Reset CompactV2 settings to defaults"),
+    ];
+    let filtered = fuzzy_filter(items, prefix, |(value, _): &(&str, &str)| value);
+    (!filtered.is_empty()).then(|| {
+        filtered.into_iter().map(|(value, desc)| AutocompleteItem::new(value, value).with_description(desc)).collect()
+    })
+}
+
 fn thinking_completions(weak: &Weak<InteractiveMode>, prefix: &str) -> Option<Vec<AutocompleteItem>> {
     let levels: Vec<String> = weak
         .upgrade()?
@@ -137,6 +175,11 @@ impl InteractiveMode {
             "mcp" => self.session().builtin_extension_enabled("mcp"),
             "llama" => self.session().builtin_extension_enabled(crate::llama::LLAMA_PROVIDER_ID),
             "clear" => !self.has_extension_command("clear"),
+            "swarm" => self.session().builtin_extension_enabled("swarm") && !self.has_extension_command("swarm"),
+            "todos" => self.session().builtin_extension_enabled("todo") && !self.has_extension_command("todos"),
+            "compactv2" => {
+                self.session().builtin_extension_enabled("compactv2") && !self.has_extension_command("compactv2")
+            }
             _ => true,
         };
         for (name, description, hint) in BUILTIN_SLASH_COMMANDS.iter().filter(|(name, _, _)| enabled(name)) {
@@ -150,6 +193,7 @@ impl InteractiveMode {
                 "model" => command.with_argument_completions(move |prefix| model_completions(&weak, prefix)),
                 "thinking" => command.with_argument_completions(move |prefix| thinking_completions(&weak, prefix)),
                 "fast" => command.with_argument_completions(fast_completions),
+                "compactv2" => command.with_argument_completions(compact_v2_completions),
                 "login" => command.with_argument_completions(move |prefix| {
                     weak.upgrade().and_then(|mode| mode.login_completions(prefix))
                 }),
@@ -195,10 +239,8 @@ impl InteractiveMode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::resources::source_info::SourceOrigin;
-
     fn source(origin: &str, scope: SourceScope) -> SourceInfo {
-        SourceInfo { path: String::new(), source: origin.into(), scope, origin: SourceOrigin::TopLevel, base_dir: None }
+        crate::resources::source_info::create_synthetic_source_info("", origin, Some(scope), None)
     }
 
     #[test]

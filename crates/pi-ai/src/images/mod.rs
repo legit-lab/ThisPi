@@ -2,6 +2,7 @@
 //! `generate_images` entry point that reports failures in its result (upstream `images.ts`).
 
 mod openrouter;
+mod pi_image;
 
 #[cfg(test)]
 mod tests;
@@ -74,6 +75,9 @@ pub struct ImagesOptions {
     pub request: RequestOptions,
     /// Request metadata; providers use the fields they understand and ignore the rest.
     pub metadata: Option<serde_json::Map<String, Value>>,
+    pub aspect_ratio: Option<String>,
+    pub size: Option<String>,
+    pub session_id: Option<String>,
 }
 
 /// One image generation API, such as `openrouter-images`. Implementations report every failure
@@ -92,6 +96,8 @@ type Registry = RwLock<HashMap<String, Arc<dyn ImagesApi>>>;
 static REGISTRY: LazyLock<Registry> = LazyLock::new(|| {
     let mut apis: HashMap<String, Arc<dyn ImagesApi>> = HashMap::new();
     apis.insert("openrouter-images".into(), Arc::new(OpenRouterImages));
+    apis.insert("openrouter-chat-images".into(), Arc::new(openrouter::OpenRouterChatImages));
+    apis.insert("pi-image".into(), Arc::new(pi_image::PiImage));
     RwLock::new(apis)
 });
 

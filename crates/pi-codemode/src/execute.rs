@@ -22,13 +22,14 @@ use crate::discovery::discovery_globals;
 use crate::host::{CodemodeHost, CodemodeToolInfo, NestedToolOutcome};
 use crate::js::js_to_fixed;
 use crate::loadout::CodemodeToolOptions;
+#[cfg(feature = "compatibility")]
 use crate::models::{ModelTotals, model_globals};
 use crate::output::{
     DEFAULT_MAX_OUTPUT_TOKENS, format_error, format_output, join_text_runs, save_images, truncate_output, value_text,
 };
-use crate::sandbox::{
-    AcquireWorker, CodemodeSandbox, CodemodeSuccess, ExecuteOptions, SandboxFunction, SandboxOptions, Timeout,
-};
+#[cfg(feature = "compatibility")]
+use crate::sandbox::AcquireWorker;
+use crate::sandbox::{CodemodeSandbox, CodemodeSuccess, ExecuteOptions, SandboxFunction, SandboxOptions, Timeout};
 use crate::source::{CodemodeSourceError, parse_codemode_source};
 use crate::store::CodemodeStoreEntryData;
 
@@ -182,6 +183,7 @@ fn worker_wait_failure(
 struct WorkerReservation(Arc<AtomicBool>);
 
 impl WorkerReservation {
+    #[cfg(feature = "compatibility")]
     fn admission(&self) -> AcquireWorker {
         let held = self.0.clone();
         AcquireWorker(Arc::new(move || {
@@ -218,11 +220,11 @@ fn text_of(content: &[ContentBlock]) -> String {
 
 /// What a script receives for a nested call: tools with an output schema resolve to their
 /// structured content, also for error results that carry one; other tools to their text.
-fn to_script_value(tool: &CodemodeToolInfo, outcome: &NestedToolOutcome) -> Result<Option<Value>, String> {
+fn to_script_value(tool: &CodemodeToolInfo, outcome: NestedToolOutcome) -> Result<Option<Value>, String> {
     if tool.output_schema.is_some()
-        && let Some(structured) = &outcome.structured_content
+        && let Some(structured) = outcome.structured_content
     {
-        return Ok(Some(structured.clone()));
+        return Ok(Some(structured));
     }
     let text = text_of(&outcome.content);
     if outcome.is_error {
@@ -270,7 +272,7 @@ fn sandbox_tool(
                     call.status = CodemodeNestedCallStatus::Ok;
                 }
             });
-            to_script_value(&tool, &outcome)
+            to_script_value(&tool, outcome)
         }
     })
     .with_description(sample)
@@ -297,13 +299,14 @@ pub async fn execute_codemode(
     code: &str,
     cancel: CancellationToken,
     on_update: Option<ToolUpdateCallback>,
-    options: &CodemodeToolOptions,
+    _options: &CodemodeToolOptions,
 ) -> Result<CodemodeToolOutput, CodemodeSourceError> {
     let started = Instant::now();
     let parsed = parse_codemode_source(code)?;
     let log = CallLog::new(on_update);
     // Show the script as running before its first nested call, so the row's timer starts.
     log.publish();
+    #[cfg(feature = "compatibility")]
     let totals = Arc::new(ModelTotals::default());
 
     let callable = Arc::new(codemode_callable_tools(&host.tools()));
@@ -324,31 +327,45 @@ pub async fn execute_codemode(
             sandbox_tool(host.clone(), tool.clone(), sample, parent_id.clone(), log.clone())
         })
         .collect();
-    let mut globals = discovery_globals(callable.clone(), samples.clone());
-    if options.models && host.models().is_some() {
-        globals.extend(model_globals(host.clone(), tool_call_id, &options.docs_path, log.clone(), totals.clone()));
-    }
+    let globals = discovery_globals(callable.clone(), samples.clone());
+    #[cfg(feature = "compatibility")]
+    let globals = {
+        let mut globals = globals;
+        if _options.models && host.models().is_some() {
+            globals.extend(model_globals(host.clone(), tool_call_id, &_options.docs_path, log.clone(), totals.clone()));
+        }
+        globals
+    };
     // The wait for a worker counts toward the script's deadline.
     let deadline = parsed.options.timeout_ms.map(Duration::from_millis);
     let wait_started = Instant::now();
     let wait = deadline.map_or(CODEMODE_WORKER_WAIT, |deadline| deadline.min(CODEMODE_WORKER_WAIT));
-    let reservation = match reserve_codemode_worker(&cancel, wait).await {
+    let _reservation = match reserve_codemode_worker(&cancel, wait).await {
         Ok(reservation) => reservation,
         Err(why) => return Ok(worker_wait_failure(why, deadline, started, log.snapshot())),
     };
     let waited = wait_started.elapsed();
     let timeout = deadline.map_or(Timeout::Never, |deadline| {
-        Timeout::After(deadline.saturating_sub(waited).max(Duration::from_millis(1)))
+        let remaining = deadline.saturating_sub(waited);
+        #[cfg(feature = "compatibility")]
+        let remaining = remaining.max(Duration::from_millis(1));
+        Timeout::After(remaining)
     });
     let sandbox = CodemodeSandbox::new(SandboxOptions {
         tools,
         globals,
         timeout,
         memory_limit_bytes: Some(CODEMODE_MEMORY_LIMIT_BYTES),
-        acquire_worker: Some(reservation.admission()),
+        #[cfg(feature = "compatibility")]
+        acquire_worker: Some(_reservation.admission()),
+        #[cfg(not(feature = "compatibility"))]
+        acquire_worker: None,
     })
     .map_err(|error| CodemodeSourceError(error.0))?;
+    #[cfg(feature = "compatibility")]
     let store = host.store_snapshot();
+    #[cfg(not(feature = "compatibility"))]
+    let store = Default::default();
     let result = sandbox
         .execute(&parsed.code, ExecuteOptions { cancel: Some(cancel), timeout: None, store })
         .await
@@ -370,7 +387,9 @@ pub async fn execute_codemode(
     if let Err(error) = &result.outcome {
         items.push(ContentBlock::text(format!("Script error:\n{}", format_error(error, &call_summary(&calls)))));
     }
+    #[cfg(feature = "compatibility")]
     let generated = totals.generated_images.load(Ordering::SeqCst);
+    #[cfg(feature = "compatibility")]
     if generated > 0 && !items.iter().any(|item| matches!(item, ContentBlock::Image { .. })) {
         let plural = if generated == 1 { "" } else { "s" };
         items.push(ContentBlock::text(format!(
@@ -386,7 +405,10 @@ pub async fn execute_codemode(
     let header = if result.is_ok() { "Script completed" } else { "Script failed" };
     let mut content = vec![ContentBlock::text(format!("{header}\nWall time {wall_time} seconds\nOutput:\n"))];
     content.extend(output);
+    #[cfg(feature = "compatibility")]
     let usage = *totals.usage.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    #[cfg(not(feature = "compatibility"))]
+    let usage = None;
     Ok(CodemodeToolOutput {
         content,
         details: CodemodeToolDetails { calls, full_output_path: truncated.full_output_path },

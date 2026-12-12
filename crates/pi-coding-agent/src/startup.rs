@@ -63,7 +63,13 @@ pub fn self_update_fn() -> SelfUpdateFn {
         async move {
             let (mut out, mut err) = (std::io::stdout(), std::io::stderr());
             match SelfUpdateOptions::for_current_process(request.force) {
-                Ok(options) => self_update_command(&options, &mut out, &mut err).await,
+                Ok(options) => {
+                    let env = pi_ai::env::process_env_value("PI_SELF_UPDATE_COMMAND");
+                    match crate::update::custom::configured_argv(env.as_deref(), request.self_update_command) {
+                        Some(argv) => crate::update::custom::run(&options, argv, &mut out, &mut err).await,
+                        None => self_update_command(&options, &mut out, &mut err).await,
+                    }
+                }
                 Err(error) => {
                     let _ = writeln!(err, "Error: {error}");
                     1
@@ -89,6 +95,12 @@ pub async fn self_update_command(
         Err(UpdateError::Unsupported(message)) => {
             let _ = writeln!(err, "error: pi cannot self-update this installation.");
             let _ = writeln!(err, "{message}");
+            if !options.source.repo.is_empty() {
+                let _ = writeln!(
+                    err,
+                    "Set PI_SELF_UPDATE_COMMAND or the global selfUpdateCommand setting to use a custom updater."
+                );
+            }
             let _ = writeln!(err, "Installed at: {}", options.executable.display());
             1
         }
@@ -120,14 +132,16 @@ pub fn startup_changelog_once(settings: &SettingsManager, has_messages: bool) ->
         .clone()
 }
 
-/// Send the anonymous install ping to pi-rust.com (or `PI_TELEMETRY_URL`) in the background when
-/// `enableInstallTelemetry` or `PI_TELEMETRY` allows it and pi is online.
+/// Send the anonymous install ping when telemetry and a collector are configured.
 pub fn spawn_install_telemetry(settings: &SettingsManager) -> Option<JoinHandle<bool>> {
     if !install_telemetry_enabled(settings) || crate::config::offline() {
         return None;
     }
-    let runtime = tokio::runtime::Handle::try_current().ok()?;
     let origin = telemetry_url();
+    if origin.is_empty() {
+        return None;
+    }
+    let runtime = tokio::runtime::Handle::try_current().ok()?;
     Some(runtime.spawn(async move {
         let client = pi_ai::http::shared_client();
         report_install_telemetry(&client, &origin, VERSION, true, false).await
@@ -140,7 +154,11 @@ pub fn spawn_version_check() -> Option<JoinHandle<Option<LatestPiRelease>>> {
     if version_check_skipped() || crate::config::offline() {
         return None;
     }
-    Some(tokio::spawn(async { check_for_new_pi_version(VERSION, &VersionCheckOptions::default(), false).await }))
+    let options = VersionCheckOptions::default();
+    if options.url.is_empty() {
+        return None;
+    }
+    Some(tokio::spawn(async move { check_for_new_pi_version(VERSION, &options, false).await }))
 }
 
 /// `PI_STARTUP_BENCHMARK`: whether to time the interactive startup and exit.

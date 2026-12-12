@@ -33,6 +33,17 @@ fn option_field<'a>(options: Option<&'a Value>, key: &str) -> Option<&'a Value> 
     options.and_then(|options| options.get(key)).filter(|value| !value.is_null())
 }
 
+fn discovery_name(name: &str) -> String {
+    #[cfg(feature = "compatibility")]
+    {
+        to_codemode_identifier(name)
+    }
+    #[cfg(not(feature = "compatibility"))]
+    {
+        name.to_owned()
+    }
+}
+
 fn search(
     tools: &[CodemodeToolInfo],
     samples: &HashMap<String, String>,
@@ -67,7 +78,7 @@ fn search(
         .into_iter()
         .map(|found| {
             let description = samples.get(&found.name).cloned().unwrap_or_default();
-            json!({ "name": to_codemode_identifier(&found.name), "description": description })
+            json!({ "name": discovery_name(&found.name), "description": description })
         })
         .collect();
     Ok(Some(Value::Array(matches)))
@@ -96,7 +107,7 @@ fn describe_namespace(tools: &[CodemodeToolInfo], args: Vec<Value>) -> Result<Op
             continue;
         };
         found.get_or_insert(namespace);
-        names.push(Value::String(to_codemode_identifier(&tool.name)));
+        names.push(Value::String(discovery_name(&tool.name)));
     }
     let Some(namespace) = found else { return Ok(None) };
     let mut result = Map::new();

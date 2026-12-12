@@ -2,17 +2,23 @@
 //! forks, switching, tree navigation, and reload. A replacement session becomes a target id so
 //! `withSession` and `setup` callbacks reach it from the old runtime.
 
+#[cfg(feature = "compatibility")]
 use std::sync::Arc;
 
+use super::values::HostError as JsError;
+#[cfg(feature = "compatibility")]
 use futures::FutureExt;
-use pi_js::JsError;
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(feature = "compatibility")]
+use serde_json::json;
 
 use super::ops::{Args, error};
 use super::runner::ExtensionRunner;
+#[cfg(feature = "compatibility")]
 use crate::agent_session::{AgentSession, AgentSessionRuntime, ForkPosition, NavigateTreeOptions, lock};
 
 /// Make `session` reachable as a target of `runner`.
+#[cfg(feature = "compatibility")]
 pub(crate) fn add_target(runner: &ExtensionRunner, session: &Arc<AgentSession>) -> u64 {
     let id = runner.next_id();
     lock(&runner.targets).insert(id, Arc::downgrade(session));
@@ -23,10 +29,12 @@ fn failure(error: anyhow::Error) -> JsError {
     JsError::new(format!("{error:#}"))
 }
 
+#[cfg(feature = "compatibility")]
 fn runtime(runner: &ExtensionRunner, target: u64) -> Option<Arc<AgentSessionRuntime>> {
     runner.target_runner(target).bindings().runtime.and_then(|runtime| runtime.upgrade())
 }
 
+#[cfg(feature = "compatibility")]
 fn replaced(runner: &ExtensionRunner, runtime: &AgentSessionRuntime, cancelled: bool) -> Value {
     if cancelled {
         return json!({"cancelled": true});
@@ -34,6 +42,7 @@ fn replaced(runner: &ExtensionRunner, runtime: &AgentSessionRuntime, cancelled: 
     json!({"cancelled": false, "target": add_target(runner, &runtime.session())})
 }
 
+#[cfg(feature = "compatibility")]
 pub(crate) async fn run(runner: &Arc<ExtensionRunner>, name: &str, args: &Args) -> Result<Value, JsError> {
     let target = args.u64(0);
     if name == "navigateTree" {
@@ -49,6 +58,7 @@ pub(crate) async fn run(runner: &Arc<ExtensionRunner>, name: &str, args: &Args) 
         return Ok(json!({"cancelled": result.cancelled}));
     }
     if name == "reload" {
+        #[cfg(feature = "compatibility")]
         if runner.target_runner(target).parent.get().is_some() {
             return Err(JsError::unsupported("ctx.reload() in an SDK child session"));
         }

@@ -112,7 +112,7 @@ pub(crate) fn child_sync(child: &ExtensionRunner, name: &str, args: &Args) -> Re
             let target = target(child, link, &parent);
             let args = [json!("hook"), json!(link.group), json!(target), args.json(0)];
             let args = args.into_iter().map(HostValue::Json).collect();
-            parent.host().blocking_call_method_within("sdk", args, HOOK_TIMEOUT)?.into_json()
+            parent.host()?.blocking_call_method_within("sdk", args, HOOK_TIMEOUT)?.into_json()
         }
         "bus" => {
             link.bus(vec![json!("bus"), json!(link.group), args.json(0), args.json(1), args.json(2)]);

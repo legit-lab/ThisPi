@@ -26,7 +26,7 @@ pub mod path_utils;
 mod powershell;
 mod read;
 mod shell;
-mod shell_process;
+pub(crate) mod shell_process;
 pub mod truncate;
 mod write;
 

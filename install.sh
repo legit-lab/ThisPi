@@ -1,10 +1,9 @@
 #!/bin/sh
-# Install pi (pi-rust) on Linux or macOS: curl -fsSL https://raw.githubusercontent.com/yannelli/pi-rust/main/install.sh | sh
-# Settings: PI_VERSION (default: latest), PI_INSTALL_DIR (default: ~/.local/bin), PI_RELEASES_URL.
+# Install ThisPi on Linux or macOS: sh install.sh
+# Set THISPI_RELEASE_REPO=owner/repo or PI_RELEASES_URL to select the release source.
+# Settings: PI_VERSION (default: latest), PI_INSTALL_DIR (default: ~/.local/bin).
 
 set -eu
-
-REPO_URL=https://github.com/yannelli/pi-rust
 
 say() { printf '%s\n' "$*"; }
 warn() { printf 'warning: %s\n' "$*" >&2; }
@@ -14,6 +13,25 @@ die() {
 }
 
 has() { command -v "$1" >/dev/null 2>&1; }
+
+set_release_base() {
+	base=${PI_RELEASES_URL:-}
+	if [ -z "$base" ]; then
+		repo=${THISPI_RELEASE_REPO:-}
+		case "$repo" in
+		*/*) owner=${repo%%/*}; name=${repo#*/} ;;
+		*) die "set THISPI_RELEASE_REPO to a GitHub owner/repo or set PI_RELEASES_URL to a release mirror" ;;
+		esac
+		case "$owner" in
+		'' | *[!a-zA-Z0-9_-]*) die "THISPI_RELEASE_REPO must be a GitHub owner/repo" ;;
+		esac
+		case "$name" in
+		'' | . | .. | *[!a-zA-Z0-9_.-]*) die "THISPI_RELEASE_REPO must be a GitHub owner/repo" ;;
+		esac
+		base="https://github.com/$repo/releases"
+	fi
+	base=${base%/}
+}
 
 download() {
 	if has curl; then
@@ -47,15 +65,15 @@ detect_target() {
 		fi
 		;;
 	MINGW* | MSYS* | CYGWIN* | Windows_NT)
-		die "on Windows, run this in PowerShell: irm https://raw.githubusercontent.com/yannelli/pi-rust/main/install.ps1 | iex"
+		die "on Windows, run install.ps1 from the ThisPi checkout in PowerShell"
 		;;
-	*) die "no pi release for $os. Build from source: cargo install --locked --git $REPO_URL pi-coding-agent" ;;
+	*) die "no pi release for $os. Build from a ThisPi checkout using crates/pi-coding-agent/docs/install.md" ;;
 	esac
 	case "$arch" in
 	x86_64 | amd64) arch=x86_64 ;;
 	aarch64 | arm64) arch=aarch64 ;;
 	armv7* | armv8l) arch=armv7 ;;
-	*) die "no pi release for $arch on $(uname -s). Build from source: cargo install --locked --git $REPO_URL pi-coding-agent" ;;
+	*) die "no pi release for $arch on $(uname -s). Build from a ThisPi checkout using crates/pi-coding-agent/docs/install.md" ;;
 	esac
 	case "$arch-$os" in
 	armv7-unknown-linux-musl) target=armv7-unknown-linux-musleabihf ;;
@@ -86,13 +104,12 @@ path_hint() {
 }
 
 main() {
+	set_release_base
 	has curl || has wget || die "curl or wget is required"
 	has sha256sum || has shasum || die "sha256sum or shasum is required to verify the download"
 	has tar || die "tar is required"
 	detect_target
 
-	base=${PI_RELEASES_URL:-$REPO_URL/releases}
-	base=${base%/}
 	version=${PI_VERSION:-latest}
 	dir=${PI_INSTALL_DIR:-}
 	if [ -z "$dir" ]; then
@@ -113,7 +130,7 @@ main() {
 		wanted="pi-$tag-$target.tar.gz"
 	fi
 	download "$sums_url" "$tmp/SHA256SUMS" ||
-		die "could not download $sums_url. Check PI_VERSION and the releases at $REPO_URL/releases"
+		die "could not download $sums_url. Check PI_VERSION and the releases at $base"
 	entry=$(sums_entry "$tmp/SHA256SUMS" "$wanted")
 	[ -n "$entry" ] || die "the release has no pi archive for $target (SHA256SUMS: $sums_url)"
 	expected=${entry%% *}

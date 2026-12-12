@@ -4,8 +4,8 @@
 use std::future::Future;
 use std::sync::Arc;
 
+use super::values::{HostError as JsError, HostValue};
 use pi_ai::auth::{AuthError, AuthEvent, AuthInteraction, AuthPrompt, AuthResult};
-use pi_js::{HostValue, JsError};
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
@@ -142,6 +142,7 @@ pub(crate) fn oauth_notify(runner: &ExtensionRunner, args: &Args) -> Result<Valu
 }
 
 /// `oauth.callback`: a login callback forwarded to the waiting login.
+#[cfg(feature = "compatibility")]
 pub(crate) async fn oauth_callback(runner: &Arc<ExtensionRunner>, args: &Args) -> Result<Value, JsError> {
     let answer = queue_login_callback(runner, args)?;
     answer.await.map_err(|_| error("The login has finished"))?.map_err(error)

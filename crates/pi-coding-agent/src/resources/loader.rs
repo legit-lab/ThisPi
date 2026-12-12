@@ -141,6 +141,7 @@ pub struct ResourceLoader {
     extra: [Vec<(PathBuf, SourceInfo)>; 3],
     last_paths: [Vec<PathBuf>; 3],
     loaded: LoadedResources,
+    recheck_project_trust: bool,
 }
 
 const SKILLS: usize = 0;
@@ -190,6 +191,7 @@ impl ResourceLoader {
             extra: Default::default(),
             last_paths: Default::default(),
             loaded: LoadedResources::default(),
+            recheck_project_trust: false,
         }
     }
 
@@ -197,8 +199,34 @@ impl ResourceLoader {
         &self.loaded
     }
 
+    pub(crate) fn for_subagent(&self, guidance: &str) -> Self {
+        let mut options = self.options.clone();
+        options.no_extensions = true;
+        let mut child = Self::new(options);
+        child.loaded = self.loaded.clone();
+        child.loaded.extensions.clear();
+        child.loaded.extension_diagnostics.clear();
+        child.loaded.append_system_prompt.push(guidance.to_owned());
+        child
+    }
+
     pub fn set_project_trusted(&mut self, trusted: bool) {
         self.options.project_trusted = trusted;
+    }
+
+    pub(crate) fn defer_project_trust(&mut self) {
+        self.recheck_project_trust = true;
+    }
+
+    /// Re-evaluate the startup fallback before resolving any project package on reload.
+    pub(crate) fn recheck_project_trust(&self, settings: &crate::settings::SettingsManager) -> anyhow::Result<()> {
+        if self.recheck_project_trust {
+            let result =
+                super::trust::resolve_deferred_project_trust(&self.options.cwd, &self.options.agent_dir, settings);
+            settings.set_project_trusted(result.as_ref().is_ok_and(|trusted| *trusted));
+            result?;
+        }
+        Ok(())
     }
 
     /// Replace the `--output-schema` instructions and load the system prompt texts again.

@@ -174,11 +174,22 @@ fn replace_content(message: Message, replacement: &ContextReplacement) -> Messag
     }
 }
 
-fn project_entry(entry: &Entry, edit: Option<&Entry>) -> Vec<Message> {
+pub(crate) fn project_entry(entry: &Entry, edit: Option<&Entry>) -> Vec<Message> {
     let messages = session_entry_to_context_messages(entry);
     let Some(EntryData::ContextEdit { replacement, .. }) = edit.map(Entry::data) else { return messages };
     let Some(replacement) = replacement else { return Vec::new() };
     messages.into_iter().map(|message| replace_content(message, replacement)).collect()
+}
+
+/// The last context edit for each target in chronological entry order.
+pub(crate) fn latest_context_edits<'a>(entries: &[&'a Entry]) -> HashMap<&'a str, &'a Entry> {
+    entries
+        .iter()
+        .filter_map(|&entry| match entry.data() {
+            EntryData::ContextEdit { target_id, .. } => Some((target_id.as_str(), entry)),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Model and thinking level from the whole path, as upstream `getSessionContextSettings`.
@@ -221,12 +232,7 @@ pub(crate) fn project_path(path: Vec<&Entry>) -> SessionProjection<'_> {
 /// entry's own message, all that an unedited `message` entry contributes.
 pub(crate) fn project_path_shared(path: Vec<&Entry>) -> Vec<(&Entry, Option<Vec<Message>>)> {
     let selected = context_entries_of_path(path);
-    let mut edits: HashMap<&str, &Entry> = HashMap::new();
-    for entry in &selected {
-        if let EntryData::ContextEdit { target_id, .. } = entry.data() {
-            edits.insert(target_id.as_str(), entry);
-        }
-    }
+    let edits = latest_context_edits(&selected);
     selected
         .iter()
         .enumerate()

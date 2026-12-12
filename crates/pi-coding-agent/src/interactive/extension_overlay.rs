@@ -11,6 +11,7 @@ use tokio::sync::oneshot;
 
 use super::extension_view::{dispose, overlay_options};
 use super::mode::InteractiveMode;
+#[cfg(feature = "compatibility")]
 use crate::extensions::autocomplete::JsAutocompleteProvider;
 use crate::extensions::{ComponentFactory, CustomRequest, JsComponent};
 
@@ -35,7 +36,7 @@ fn custom_overlay_options(options: Option<&Value>, js: &JsComponent) -> OverlayO
     if options.is_some() {
         return overlay_options(options);
     }
-    let width = js.js().blocking_get("width").ok().and_then(|value| value.as_json().and_then(Value::as_f64));
+    let width = js.property("width").and_then(|value| value.as_f64());
     match width {
         Some(width) if width > 0.0 => overlay_options(Some(&json!({"width": width}))),
         _ => OverlayOptions::default(),
@@ -169,17 +170,26 @@ impl InteractiveMode {
         base: Rc<dyn AutocompleteProvider>,
     ) -> Rc<dyn AutocompleteProvider> {
         self.extensions_state().autocomplete_base = Some(base.clone());
-        let factories = self.extensions_state().autocomplete_factories.clone();
-        if factories.is_empty() {
-            return base;
-        }
-        match JsAutocompleteProvider::build(&factories) {
-            Ok(provider) => Rc::new(provider),
-            Err(error) => {
-                self.show_error(&format!("Extension autocomplete provider failed: {error}"));
-                base
+        let base = self.session().extension_runner().filter(|runner| runner.is_native()).map_or_else(
+            || base.clone(),
+            |runner| crate::extensions::autocomplete::native_provider(runner, base.clone()),
+        );
+        #[cfg(feature = "compatibility")]
+        {
+            let factories = self.extensions_state().autocomplete_factories.clone();
+            if factories.is_empty() {
+                return base;
+            }
+            match JsAutocompleteProvider::build(&factories) {
+                Ok(provider) => Rc::new(provider),
+                Err(error) => {
+                    self.show_error(&format!("Extension autocomplete provider failed: {error}"));
+                    base
+                }
             }
         }
+        #[cfg(not(feature = "compatibility"))]
+        base
     }
 
     /// Suggestions of the built-in provider for the extension chain.

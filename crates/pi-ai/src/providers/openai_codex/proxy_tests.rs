@@ -98,7 +98,10 @@ async fn proxy(mode: Mode) -> (String, Arc<Mutex<Seen>>) {
 }
 
 fn env(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
-    pairs.iter().map(|(key, value)| (key.to_string(), value.to_string())).collect()
+    // Scope the bypass list so the developer's NO_PROXY cannot bypass the fixture.
+    let mut scoped = BTreeMap::from([("NO_PROXY".to_string(), "unrelated.invalid".to_string())]);
+    scoped.extend(pairs.iter().map(|(key, value)| (key.to_string(), value.to_string())));
+    scoped
 }
 
 async fn acquire(target: &str, env: &BTreeMap<String, String>, timeout_ms: u64) -> Result<(), String> {

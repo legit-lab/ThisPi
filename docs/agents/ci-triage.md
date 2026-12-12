@@ -18,20 +18,22 @@ To repeat a failure locally, run the failing test by name. Slice numbers do not 
 
 ## Read the failure
 
+Set `THISPI_RELEASE_REPO` to the authorized ThisPi GitHub repository in `owner/repo` form for these commands.
+
 ```sh
-gh pr checks <pr> -R yannelli/pi-rust
-gh run view <run-id> -R yannelli/pi-rust --json jobs --jq '.jobs[]|[.name,.status,.conclusion,.databaseId]|@tsv'
+gh pr checks <pr> -R "$THISPI_RELEASE_REPO"
+gh run view <run-id> -R "$THISPI_RELEASE_REPO" --json jobs --jq '.jobs[]|[.name,.status,.conclusion,.databaseId]|@tsv'
 ```
 
 `gh run view --log-failed` works only after the full run is complete. You can get the log of a completed job while other jobs continue to run:
 
 ```sh
-gh api --allow-escape-sequences repos/yannelli/pi-rust/actions/jobs/<job-id>/logs \
+gh api --allow-escape-sequences "repos/$THISPI_RELEASE_REPO/actions/jobs/<job-id>/logs" \
   | sed 's/\x1b\[[0-9;]*m//g' > job.log
 grep -nE 'panicked|FAILED|timed out|left:|right:|error(\[|:)' job.log
 ```
 
-If a job runs much longer than usual, it is hung. To get its logs before the timeout, cancel the run (`gh run cancel <run-id> -R yannelli/pi-rust`).
+If a job runs much longer than usual, it is hung. To get its logs before the timeout, cancel the run (`gh run cancel <run-id> -R "$THISPI_RELEASE_REPO"`).
 
 ## Hangs and flaky tests
 
@@ -54,6 +56,8 @@ Most Windows-only failures to date had one of these causes:
 | Symptom | Cause |
 | --- | --- |
 | Expected `/`, got `\` in a path | Node prints native separators on Windows. Normalize the separators in the test. |
+| Resource discovery picks up real skills, or a session selector truncates its fixture path | Run with `TEMP`, `TMP`, and `TMPDIR` set for the test process to a short temporary directory whose ancestors have no `.agents/skills`. |
+| `pi-env` conformance tests report a missing daemon next to the test binary | Build the daemon with `cargo build --workspace --locked --bin pi-env` and set `PI_ENV_DAEMON` to the absolute path of `target/debug/pi-env.exe`, as CI does. |
 | A named pipe stream never ends | Named pipes cannot be half-closed. pi-js closes the pipe 50 ms after `end()`, as libuv does. |
 | `ECONNRESET` after the parent passes a socket to a child | The parent closed its copy before the child imported it. Handles wait for `NODE_HANDLE_ACK`. |
 | Code takes the Unix branch in a forked child | A module read `process.platform` at load time, before `process` was built. Read it at the time of use. |
@@ -97,4 +101,4 @@ The listings are in `target/xtask-utf8/<target>.s`. armv7 has no kernel and alwa
 
 ## Release workflow failures
 
-If a build or daemon job fails, the workflow skips the publish. If the cause is outside the code (a download error, a runner problem), rerun only the failed jobs: `gh run rerun <run-id> -R yannelli/pi-rust --failed`. Otherwise, fix the code in a new PR. Refer to [the release guide](release.md).
+If a build or daemon job fails, the workflow skips the publish. If the cause is outside the code (a download error, a runner problem), rerun only the failed jobs: `gh run rerun <run-id> -R "$THISPI_RELEASE_REPO" --failed`. Otherwise, fix the code in a new PR. Refer to [the release guide](release.md).

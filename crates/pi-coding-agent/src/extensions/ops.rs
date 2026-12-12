@@ -4,11 +4,13 @@
 
 use std::sync::Arc;
 
-use pi_js::{HostValue, JsError};
 use serde_json::Value;
 
+#[cfg(feature = "compatibility")]
+use super::ops_async;
 use super::runner::ExtensionRunner;
-use super::{ops_async, ops_host, ops_session, ops_ui};
+use super::values::{HostError as JsError, HostValue};
+use super::{ops_host, ops_session, ops_ui};
 use crate::agent_session::{AgentSession, lock};
 use crate::extension_ui::ExtensionUi;
 
@@ -87,13 +89,20 @@ pub(crate) fn dispatch_sync(runner: &ExtensionRunner, args: Vec<HostValue>) -> R
     let (op, args) = split(args)?;
     let (group, name) = op.split_once('.').unwrap_or((op.as_str(), ""));
     match group {
+        #[cfg(feature = "compatibility")]
         "sdk" => super::ops_sdk::sync(runner, name, &args),
+        #[cfg(feature = "compatibility")]
         "builtins" => super::ops_builtins::sync(runner, name, &args),
+        #[cfg(feature = "compatibility")]
         "packages" => super::ops_sdk_packages::sync(runner, name, &args),
+        #[cfg(feature = "compatibility")]
         "storage" => super::ops_sdk_storage::sync(runner, &runner.sdk.storage, &op, &args),
+        #[cfg(feature = "compatibility")]
         "resources" => super::ops_sdk_resources::sync(runner, name, &args),
+        #[cfg(feature = "compatibility")]
         "inline" => super::ops_sdk_resources::child_sync(runner, name, &args),
         "ui" => ops_ui::sync(runner, name, &args),
+        #[cfg(feature = "compatibility")]
         "modelRuntime" => super::ops_sdk_model_runtime::sync(runner, name, &args),
         // Tool factories such as `createReadTool` run during loading, before a session binds.
         "tools" if name == "builtinInfo" => ops_host::sync(runner, &op, &args),
@@ -104,22 +113,26 @@ pub(crate) fn dispatch_sync(runner: &ExtensionRunner, args: Vec<HostValue>) -> R
     }
 }
 
+#[cfg(feature = "compatibility")]
 pub(crate) async fn dispatch_async(runner: Arc<ExtensionRunner>, args: Vec<HostValue>) -> Result<HostValue, JsError> {
     let (op, args) = split(args)?;
-    if let Some(name) = op.strip_prefix("resources.") {
-        return super::ops_sdk_resources::run(runner, name, args).await;
-    }
-    if let Some(name) = op.strip_prefix("builtins.") {
-        return super::ops_builtins::run(runner, name, args).await;
-    }
-    if let Some(name) = op.strip_prefix("packages.") {
-        return super::ops_sdk_packages::run(runner, name, args).await;
-    }
-    if let Some(name) = op.strip_prefix("sdk.") {
-        return super::ops_sdk::run(runner, name, args).await;
-    }
-    if let Some(name) = op.strip_prefix("modelRuntime.") {
-        return super::ops_sdk_model_runtime::run(runner, name, args).await;
+    #[cfg(feature = "compatibility")]
+    {
+        if let Some(name) = op.strip_prefix("resources.") {
+            return super::ops_sdk_resources::run(runner, name, args).await;
+        }
+        if let Some(name) = op.strip_prefix("builtins.") {
+            return super::ops_builtins::run(runner, name, args).await;
+        }
+        if let Some(name) = op.strip_prefix("packages.") {
+            return super::ops_sdk_packages::run(runner, name, args).await;
+        }
+        if let Some(name) = op.strip_prefix("sdk.") {
+            return super::ops_sdk::run(runner, name, args).await;
+        }
+        if let Some(name) = op.strip_prefix("modelRuntime.") {
+            return super::ops_sdk_model_runtime::run(runner, name, args).await;
+        }
     }
     ops_async::run(runner, &op, args.0).await
 }

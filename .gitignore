@@ -1,2 +1,15 @@
 /target
+**/target/
+/realse/
+/session-*.md
+.agents/
+.opencode/
+__pycache__/
+*.pyc
 THIRD-PARTY-LICENSES.md
+# ohmyrust expects this literal rule when writing a receipt.
+.ohmyrust/
+!/.ohmyrust/
+/.ohmyrust/*
+!/.ohmyrust/project.json
+!/.ohmyrust/audit-baseline.sha256

@@ -15,9 +15,12 @@ pub const CONFIG_DIR_NAME: &str = match option_env!("PI_CONFIG_DIR") {
     None => ".pi",
 };
 
-/// The banner title: the custom name for a rebranded build, otherwise `π`.
+/// Product name shown in the terminal and user-facing messages.
+pub const PRODUCT_NAME: &str = "ThisPi";
+
+/// The banner title. The CLI remains `pi` in the default build.
 pub fn app_title() -> &'static str {
-    if option_env!("PI_CONFIG_NAME").is_some() { APP_NAME } else { "π" }
+    option_env!("PI_CONFIG_NAME").unwrap_or(PRODUCT_NAME)
 }
 
 /// `PI_CODING_AGENT_DIR`, or `<NAME>_CODING_AGENT_DIR` for a rebranded build.
@@ -66,7 +69,7 @@ mod tests {
     fn default_brand_matches_upstream() {
         if option_env!("PI_CONFIG_NAME").is_none() {
             assert_eq!(APP_NAME, "pi");
-            assert_eq!(app_title(), "π");
+            assert_eq!(app_title(), "ThisPi");
             assert_eq!(agent_dir_env_var(), "PI_CODING_AGENT_DIR");
             assert_eq!(session_dir_env_var(), "PI_CODING_AGENT_SESSION_DIR");
         }

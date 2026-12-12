@@ -116,8 +116,7 @@ pub(crate) fn sync(runner: &ExtensionRunner, name: &str, args: &Args) -> Result<
 }
 
 /// A JavaScript `onMissing` callback: `install`, `skip`, or `error` for each missing source.
-fn missing_handler(runner: &ExtensionRunner, key: u64) -> MissingSourceHandler {
-    let host = runner.host().clone();
+fn missing_handler(host: pi_js::JsRef, key: u64) -> MissingSourceHandler {
     Arc::new(move |source: String| {
         let host = host.clone();
         async move {
@@ -136,7 +135,7 @@ pub(crate) async fn run(runner: Arc<ExtensionRunner>, name: &str, args: Args) ->
     let options = args.json(0);
     let manager = manager(&runner, &options)?;
     if let Some(key) = options["progress"].as_u64() {
-        let host = runner.host().clone();
+        let host = runner.host()?.clone();
         manager.set_progress_callback(Some(Arc::new(move |event: &ProgressEvent| {
             let (host, event) = (host.clone(), json!(event));
             tokio::spawn(
@@ -147,7 +146,10 @@ pub(crate) async fn run(runner: Arc<ExtensionRunner>, name: &str, args: Args) ->
     let failed = |failure: anyhow::Error| error(format!("{failure:#}"));
     let value = match name {
         "resolve" => {
-            let missing = args.json(1).as_u64().map(|key| missing_handler(&runner, key));
+            let missing = match args.json(1).as_u64() {
+                Some(key) => Some(missing_handler(runner.host()?.clone(), key)),
+                None => None,
+            };
             resolved_json(&manager.resolve(missing.as_ref()).await.map_err(failed)?)
         }
         "resolveExtensionSources" => {

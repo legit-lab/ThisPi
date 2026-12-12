@@ -48,6 +48,41 @@ pub struct CompactionConfig {
     pub keep_recent_tokens: u64,
 }
 
+/// Two-state toggle for `compactV2` boolean settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CompactV2Toggle {
+    Off,
+    On,
+}
+
+impl CompactV2Toggle {
+    pub fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+}
+
+/// Effective settings for `builtin:compactv2`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompactV2Config {
+    /// Route automatic threshold/overflow compaction through `builtin:compactv2`.
+    pub auto: bool,
+    /// Precompute a summary in the background while prompt cache is warm.
+    pub background: bool,
+    /// Thinking level for compaction summaries (defaults to `low`).
+    pub thinking: CompactV2Thinking,
+    /// Recent context tokens kept verbatim after compaction (defaults to `15_000`).
+    pub keep_recent_tokens: u64,
+    /// Explicit reserve tokens override; when `None`, uses `max(15% of window, 16_000)`.
+    pub reserve_tokens: Option<u64>,
+    /// Tokens below the auto ceiling at which background precompute begins (defaults to `60_000`).
+    pub precompute_lead_tokens: u64,
+    /// Optional explicit model (`provider/id`); when `None`, uses the active session model.
+    pub model: Option<String>,
+}
+
+const COMPACT_V2_KEEP_RECENT_TOKENS: u64 = 15_000;
+const COMPACT_V2_PRECOMPUTE_LEAD_TOKENS: u64 = 60_000;
+
 /// Resource list kinds that both settings scopes can contribute.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ResourceKind {
@@ -332,6 +367,52 @@ impl SettingsManager {
                 .or(compaction.keep_recent_tokens)
                 .unwrap_or(COMPACTION_KEEP_RECENT_TOKENS),
         }
+    }
+
+    pub fn compact_v2_settings(&self) -> CompactV2Config {
+        let cfg = self.state().merged.compact_v2.clone().unwrap_or_default();
+        CompactV2Config {
+            auto: cfg.auto.unwrap_or(false),
+            background: cfg.background.unwrap_or(true),
+            thinking: cfg.thinking.unwrap_or(CompactV2Thinking::Low),
+            keep_recent_tokens: cfg.keep_recent_tokens.unwrap_or(COMPACT_V2_KEEP_RECENT_TOKENS),
+            reserve_tokens: cfg.reserve_tokens,
+            precompute_lead_tokens: cfg.precompute_lead_tokens.unwrap_or(COMPACT_V2_PRECOMPUTE_LEAD_TOKENS),
+            model: cfg.model.map(|m| m.trim().to_owned()).filter(|m| !m.is_empty()),
+        }
+    }
+
+    pub fn set_compact_v2_auto(&self, state: CompactV2Toggle) {
+        self.set_global_nested("compactV2", "auto", Some(json!(state.is_on())));
+    }
+
+    pub fn set_compact_v2_background(&self, state: CompactV2Toggle) {
+        self.set_global_nested("compactV2", "background", Some(json!(state.is_on())));
+    }
+
+    pub fn set_compact_v2_thinking(&self, thinking: CompactV2Thinking) {
+        self.set_global_nested("compactV2", "thinking", serde_json::to_value(thinking).ok());
+    }
+
+    pub fn set_compact_v2_keep_recent_tokens(&self, tokens: u64) {
+        self.set_global_nested("compactV2", "keepRecentTokens", Some(json!(tokens)));
+    }
+
+    pub fn set_compact_v2_reserve_tokens(&self, tokens: Option<u64>) {
+        self.set_global_nested("compactV2", "reserveTokens", tokens.map(|value| json!(value)));
+    }
+
+    pub fn set_compact_v2_precompute_lead_tokens(&self, tokens: u64) {
+        self.set_global_nested("compactV2", "precomputeLeadTokens", Some(json!(tokens)));
+    }
+
+    pub fn set_compact_v2_model(&self, model: Option<&str>) {
+        let value = model.map(str::trim).filter(|m| !m.is_empty()).map(|m| json!(m));
+        self.set_global_nested("compactV2", "model", value);
+    }
+
+    pub fn reset_compact_v2_settings(&self) {
+        self.set_global_value("compactV2", None);
     }
 
     /// `(reserveTokens, skipPrompt)` for branch summaries.

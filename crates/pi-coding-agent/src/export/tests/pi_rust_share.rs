@@ -9,13 +9,13 @@ use tokio_util::sync::CancellationToken;
 
 use crate::export::pi_rust_share::{
     ACCOUNT_FILE, DeviceAuthorization, MAX_SHARE_BYTES, PiRustAccount, PiRustError, ShareOptions, delete_account,
-    fetch_account_email, load_account, load_account_for, poll_device_token, revoke_token, save_account, sign_in,
-    start_device_authorization, upload_share,
+    fetch_account_email, load_account, load_account_for, poll_device_token, revoke_token, revoke_token_for,
+    save_account, sign_in, start_device_authorization, upload_share,
 };
 use crate::platform::test_http::{TestReply, TestRequest, TestServer, client};
 use crate::settings::schema::{SessionShareExpiry, SessionShareVisibility};
 
-const EXPIRED: &str = "The pi-rust.com sign-in code expired. Run /share again to get a new code.";
+const EXPIRED: &str = "The share service sign-in code expired. Run /share again to get a new code.";
 
 fn reply(status: u16, body: Value) -> TestReply {
     TestReply::status(status, &body.to_string()).header("content-type", "application/json")
@@ -134,9 +134,9 @@ async fn sign_in_reads_the_email_from_the_account_when_the_token_has_none() {
 #[tokio::test(start_paused = true)]
 async fn denied_and_expired_sign_ins_fail() {
     let failures = [
-        (oauth_error("access_denied"), "pi-rust.com sign-in was denied."),
+        (oauth_error("access_denied"), "Share service sign-in was denied."),
         (oauth_error("expired_token"), EXPIRED),
-        ((400, json!({"error": "invalid_grant"})), "pi-rust.com sign-in failed: invalid_grant"),
+        ((400, json!({"error": "invalid_grant"})), "Share service sign-in failed: invalid_grant"),
     ];
     for (poll, message) in failures {
         let service = service(device(Some(1), 600), vec![poll]).await;
@@ -178,12 +178,12 @@ async fn device_authorization_errors_use_the_service_description() {
     })
     .await;
     let error = start_device_authorization(&client(), &server.url, &CancellationToken::new()).await.unwrap_err();
-    assert_eq!(error.to_string(), "pi-rust.com sign-in failed: Too many sign-ins");
+    assert_eq!(error.to_string(), "Share service sign-in failed: Too many sign-ins");
     let mut insecure = device(Some(1), 600);
     insecure["verification_uri"] = json!("file:///etc/passwd");
     let server = TestServer::start(move |_| reply(200, insecure.clone())).await;
     let error = start_device_authorization(&client(), &server.url, &CancellationToken::new()).await.unwrap_err();
-    assert_eq!(error.to_string(), "pi-rust.com sign-in failed: invalid device authorization response");
+    assert_eq!(error.to_string(), "Share service sign-in failed: invalid device authorization response");
 }
 
 fn account(origin: &str) -> PiRustAccount {
@@ -232,7 +232,7 @@ async fn uploads_send_the_expiry_and_visibility_settings() {
     let request = &server.requests()[0];
     assert_eq!(request.query("expires_in").as_deref(), Some("604800"));
     assert_eq!(request.query("visibility").as_deref(), Some("private"));
-    assert_eq!(options.note().as_deref(), Some("Expires in 7 days. Only you can open it, signed in to pi-rust.com."));
+    assert_eq!(options.note().as_deref(), Some("Expires in 7 days. Only you can open it when signed in."));
     let hour = ShareOptions { expiry: SessionShareExpiry::Hour, ..ShareOptions::default() };
     assert_eq!(hour.note().as_deref(), Some("Expires in 1 hour."));
     assert_eq!(ShareOptions::default().note(), None);
@@ -260,12 +260,12 @@ async fn upload_errors_report_revoked_tokens_and_limits() {
     let error = upload_share(&client(), &account(&too_large.url), "t", ShareOptions::default(), b"x".to_vec(), &cancel)
         .await
         .unwrap_err();
-    assert_eq!(error.to_string(), "Failed to share on pi-rust.com: Shares are limited to 25 MiB");
+    assert_eq!(error.to_string(), "Failed to upload session share: Shares are limited to 25 MiB");
     let limited = TestServer::start(|_| reply(429, json!({"ok": false, "error": "rate_limited"}))).await;
     let error = upload_share(&client(), &account(&limited.url), "t", ShareOptions::default(), b"x".to_vec(), &cancel)
         .await
         .unwrap_err();
-    assert_eq!(error.to_string(), "Failed to share on pi-rust.com: rate_limited");
+    assert_eq!(error.to_string(), "Failed to upload session share: rate_limited");
 
     let local = TestServer::start(|_| panic!("an oversized export is not sent")).await;
     let html = vec![b' '; MAX_SHARE_BYTES + 1];
@@ -273,7 +273,7 @@ async fn upload_errors_report_revoked_tokens_and_limits() {
         upload_share(&client(), &account(&local.url), "t", ShareOptions::default(), html, &cancel).await.unwrap_err();
     assert_eq!(
         error.to_string(),
-        "Failed to share on pi-rust.com: the session export is 25.0 MiB, more than the 25 MiB limit"
+        "Failed to upload session share: the session export is 25.0 MiB, more than the 25 MiB limit"
     );
 }
 
@@ -298,7 +298,24 @@ async fn reads_the_account_and_revokes_the_token() {
     revoke_token(&client(), &account(&revoked.url)).await.expect("an unknown token counts as revoked");
     let broken = TestServer::start(|_| TestReply::status(500, "oops")).await;
     let error = revoke_token(&client(), &account(&broken.url)).await.unwrap_err();
-    assert_eq!(error.to_string(), "Could not revoke the pi-rust.com token: Internal Server Error");
+    assert_eq!(error.to_string(), "Could not revoke the share service token: Internal Server Error");
+}
+
+#[tokio::test]
+async fn logout_revokes_only_at_the_configured_origin() {
+    let old = TestServer::start(|_| TestReply::status(204, "")).await;
+    let current = TestServer::start(|_| TestReply::status(204, "")).await;
+    let account = account(&old.url);
+    let client = client();
+    assert!(!revoke_token_for(&client, &account, None).await.unwrap());
+    assert!(!revoke_token_for(&client, &account, Some(&current.url)).await.unwrap());
+    assert!(old.requests().is_empty());
+    assert!(current.requests().is_empty());
+
+    assert!(revoke_token_for(&client, &account, Some(&old.url)).await.unwrap());
+    let request = &old.requests()[0];
+    assert_eq!((request.method.as_str(), request.path()), ("DELETE", "/v1/token"));
+    assert_eq!(request.header("authorization"), Some("Bearer tok-secret"));
 }
 
 #[test]

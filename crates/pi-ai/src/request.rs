@@ -12,7 +12,43 @@ use tokio_util::sync::CancellationToken;
 use crate::http::{client_for_env, resolve_proxy_url};
 use crate::registry::{OnPayloadFn, OnResponseFn, ProviderResponse};
 use crate::retry::{ProviderRequestError, ProviderRetryOptions, retry_provider_request};
-use crate::types::Model;
+use crate::types::{Cost, Model, Usage};
+
+pub(crate) fn parse_pi_usage(value: Option<&Value>, model: &Model) -> Option<Usage> {
+    let raw = value?.as_object()?;
+    let cost = raw.get("cost").and_then(Value::as_object);
+    let total_cost = cost.and_then(|cost| cost.get("total")).and_then(Value::as_f64);
+    if !["input", "output"].iter().any(|key| raw.get(*key).is_some_and(Value::is_number)) && total_cost.is_none() {
+        return None;
+    }
+    let tokens = |key: &str| raw.get(key).and_then(Value::as_f64).filter(|n| *n >= 0.0).map(|n| n as u64);
+    let mut usage = Usage {
+        input: tokens("input").unwrap_or_default(),
+        output: tokens("output").unwrap_or_default(),
+        cache_read: tokens("cacheRead").unwrap_or_default(),
+        cache_write: tokens("cacheWrite").unwrap_or_default(),
+        reasoning: tokens("reasoning"),
+        image_output: tokens("imageOutput"),
+        ..Usage::default()
+    };
+    usage.total_tokens = tokens("totalTokens").unwrap_or_else(|| {
+        usage.input.saturating_add(usage.output).saturating_add(usage.cache_read).saturating_add(usage.cache_write)
+    });
+    if let Some((cost, total)) = cost.zip(total_cost) {
+        let amount = |key: &str| cost.get(key).and_then(Value::as_f64).unwrap_or_default().max(0.0);
+        usage.cost = Cost {
+            input: amount("input"),
+            output: amount("output"),
+            cache_read: amount("cacheRead"),
+            cache_write: amount("cacheWrite"),
+            total: total.max(0.0),
+            total_from_provider: cost.get("totalFromProvider").and_then(Value::as_bool),
+        };
+    } else {
+        usage.apply_cost(&model.cost);
+    }
+    Some(usage)
+}
 
 /// Largest error body read from a failed response.
 const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;

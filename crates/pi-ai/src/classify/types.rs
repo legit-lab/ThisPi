@@ -101,6 +101,8 @@ pub struct ClassifierResult {
     /// Token usage priced from the model catalog, when the service reports token counts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_id: Option<String>,
     pub stop_reason: ClassifierStopReason,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_message: Option<String>,
@@ -116,6 +118,7 @@ impl ClassifierResult {
             model: model.id.clone(),
             answers: OrderedMap::new(),
             usage: None,
+            response_id: None,
             stop_reason: ClassifierStopReason::Stop,
             error_message: None,
             timestamp: now_ms(),

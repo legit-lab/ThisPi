@@ -83,7 +83,7 @@ impl AuthInteraction for JsInteraction {
     }
 
     fn notify(&self, event: AuthEvent) {
-        let host = self.runner.host().clone();
+        let Ok(host) = self.runner.host().cloned() else { return };
         let args = vec![json!(self.key).into(), json!("notify").into(), json!(event).into()];
         tokio::spawn(async move {
             let _ = host.call_method("invokeCallback", args).await;
@@ -192,6 +192,7 @@ pub(crate) async fn run(runner: &Arc<ExtensionRunner>, name: &str, args: Args) -
             let options = ClassifierOptions {
                 request: request_options(runner, &options_json),
                 temperature: options_json["temperature"].as_f64(),
+                session_id: options_json["sessionId"].as_str().map(str::to_owned),
             };
             let (model, context) = (json_arg(&args, 0, "model")?, json_arg(&args, 1, "classifier context")?);
             json!(classify(&model, &context, options).await)
@@ -201,6 +202,9 @@ pub(crate) async fn run(runner: &Arc<ExtensionRunner>, name: &str, args: Args) -
             let options = ImagesOptions {
                 request: request_options(runner, &options_json),
                 metadata: options_json["metadata"].as_object().cloned(),
+                aspect_ratio: options_json["aspectRatio"].as_str().map(str::to_owned),
+                size: options_json["size"].as_str().map(str::to_owned),
+                session_id: options_json["sessionId"].as_str().map(str::to_owned),
             };
             let (model, context) = (json_arg(&args, 0, "model")?, json_arg(&args, 1, "images context")?);
             json!(generate_images(&model, &context, options).await)

@@ -3,38 +3,59 @@
 
 use std::sync::Arc;
 
+use super::values::HostError as JsError;
+#[cfg(feature = "compatibility")]
+use super::values::HostValue;
+#[cfg(feature = "compatibility")]
 use futures::StreamExt;
+#[cfg(feature = "compatibility")]
 use pi_agent::{AgentToolResult, ExecuteToolOptions, ToolUpdateCallback};
-use pi_ai::{AssistantMessageEventStream, Model};
-use pi_js::{HostValue, JsError};
+#[cfg(feature = "compatibility")]
+use pi_ai::AssistantMessageEventStream;
+use pi_ai::Model;
 use pi_mcp::McpCallError;
 use serde_json::{Value, json};
 
+#[cfg(feature = "compatibility")]
 use super::convert::stream_options_from_json;
 use super::ops::{Args, error};
 use super::runner::ExtensionRunner;
-use super::{ops_ui, replace, shell};
+#[cfg(feature = "compatibility")]
+use super::shell;
+#[cfg(feature = "compatibility")]
+use super::{ops_ui, replace};
+use crate::agent_session::ModelRuntime;
 use crate::agent_session::auth::request_auth;
-use crate::agent_session::{ModelRuntime, lock};
+#[cfg(feature = "compatibility")]
+use crate::agent_session::lock;
 
 fn model(value: Value) -> Result<Model, JsError> {
     serde_json::from_value(value).map_err(|failure| error(format!("Invalid model: {failure}")))
 }
 
 /// A tool update callback that forwards partial results to the JavaScript callback `key`.
+#[cfg(feature = "compatibility")]
 pub(crate) fn js_update_callback(runner: &Arc<ExtensionRunner>, key: Option<u64>) -> Option<ToolUpdateCallback> {
     let key = key?;
-    let host = runner.host().clone();
+    let weak = runner.weak();
     Some(Arc::new(move |partial: AgentToolResult| {
-        let host = host.clone();
+        let Some(runner) = weak.upgrade() else { return };
         let partial = json!(partial);
         tokio::spawn(async move {
-            let _ = host.call_method("invokeCallback", vec![json!(key).into(), partial.into()]).await;
+            if let Err(error) = runner.call_json("invokeCallback", vec![json!(key), partial]).await {
+                runner.emit_error(super::runner::ExtensionError {
+                    extension_path: "<runtime>".into(),
+                    event: "tool_update".into(),
+                    error: error.message,
+                    stack: error.stack,
+                });
+            }
         });
     }))
 }
 
 /// Push each event to the JavaScript callback `key` in order; resolve with the final message.
+#[cfg(feature = "compatibility")]
 pub(crate) async fn pump(runner: &ExtensionRunner, mut stream: AssistantMessageEventStream, key: u64) -> Value {
     let mut last = None;
     while let Some(event) = stream.next().await {
@@ -46,11 +67,20 @@ pub(crate) async fn pump(runner: &ExtensionRunner, mut stream: AssistantMessageE
         {
             last = Some(message.clone());
         }
-        let _ = runner.host().call_method("invokeCallback", vec![json!(key).into(), value.into()]).await;
+        if let Err(error) = runner.call_json("invokeCallback", vec![json!(key), value]).await {
+            runner.emit_error(super::runner::ExtensionError {
+                extension_path: "<runtime>".into(),
+                event: "stream".into(),
+                error: error.message,
+                stack: error.stack,
+            });
+            break;
+        }
     }
     last.unwrap_or(Value::Null)
 }
 
+#[cfg(feature = "compatibility")]
 async fn dialog(runner: &Arc<ExtensionRunner>, name: &str, args: &Args) -> Result<Value, JsError> {
     let target = args.u64(0);
     let ui = runner.target_ui(target);
@@ -72,6 +102,7 @@ async fn dialog(runner: &Arc<ExtensionRunner>, name: &str, args: &Args) -> Resul
     })
 }
 
+#[cfg(feature = "compatibility")]
 async fn nested_call(runner: &Arc<ExtensionRunner>, args: &Args) -> Result<Value, JsError> {
     let (call_id, name, call_args, options) = (args.str(1)?, args.str(2)?, args.json(3), args.json(4));
     let context = lock(&runner.nested).get(&call_id).cloned();
@@ -83,7 +114,7 @@ async fn nested_call(runner: &Arc<ExtensionRunner>, args: &Args) -> Result<Value
 }
 
 /// `pi.callMcpTool`: `{ result }`, or `{ error, code }` with a JSON-RPC code of the native protocol.
-async fn mcp_call(runner: &Arc<ExtensionRunner>, args: &Args) -> Value {
+pub(super) async fn mcp_call(runner: &Arc<ExtensionRunner>, args: &Args) -> Value {
     let failure = |code: i64, message: String| json!({"error": message, "code": code});
     let (Ok(server), Ok(tool)) = (args.str(0), args.str(1)) else {
         return failure(-32602, "server and tool must be strings".into());
@@ -126,6 +157,7 @@ async fn mcp_call(runner: &Arc<ExtensionRunner>, args: &Args) -> Value {
     }
 }
 
+#[cfg(feature = "compatibility")]
 async fn model_op(runner: &Arc<ExtensionRunner>, name: &str, args: Args) -> Result<Value, JsError> {
     let session = runner.target_session(args.u64(0))?;
     if name == "stream" {
@@ -148,6 +180,7 @@ pub(super) async fn runtime_op(
     args: Args,
 ) -> Result<Value, JsError> {
     Ok(match name {
+        #[cfg(feature = "compatibility")]
         "refresh" => super::ops_sdk_model_runtime::refresh(runner, &runtime, &args.json(1)).await,
         "setRuntimeApiKey" => {
             runtime.set_runtime_api_key(&args.str(1)?, &args.str(2)?);
@@ -212,6 +245,7 @@ pub(super) async fn runtime_op(
     })
 }
 
+#[cfg(feature = "compatibility")]
 pub(crate) async fn run(runner: Arc<ExtensionRunner>, op: &str, args: Vec<HostValue>) -> Result<HostValue, JsError> {
     let args = Args(args);
     let (group, name) = op.split_once('.').unwrap_or((op, ""));
@@ -232,8 +266,10 @@ pub(crate) async fn run(runner: Arc<ExtensionRunner>, op: &str, args: Vec<HostVa
         "ui" => dialog(&runner, name, &args).await?,
         "models" => model_op(&runner, name, args).await?,
         "tools" if name == "executeNested" => nested_call(&runner, &args).await?,
+        #[cfg(feature = "compatibility")]
         "tools" if name == "builtinExecute" => shell::builtin_execute(&runner, &args).await?,
         "mcp" if name == "callTool" => mcp_call(&runner, &args).await,
+        #[cfg(feature = "compatibility")]
         "shell" => shell::exec(&runner, &args).await?,
         "ctx" if name == "compact" => {
             let session = runner.target_session(args.u64(0))?;
@@ -292,9 +328,12 @@ pub(crate) async fn run(runner: Arc<ExtensionRunner>, op: &str, args: Vec<HostVa
             let stream = runner.stream_api(&model, &context, options);
             pump(&runner, stream, args.u64(4)).await
         }
+        #[cfg(feature = "compatibility")]
         "ai" => super::ops_ai::run(&runner, name, args).await?,
         "oauth" => super::login_bridge::oauth_callback(&runner, &args).await?,
+        #[cfg(feature = "compatibility")]
         "provider" if name == "publish" => super::native_provider::publish(&runner, &args).await?,
+        #[cfg(feature = "compatibility")]
         "inline" if name == "forward" => super::ops_sdk_resources::forward(&runner, &args).await?,
         "inline" => super::inline::event(&runner, &args).await?,
         _ => return Err(error(format!("Unknown host operation: {op}"))),

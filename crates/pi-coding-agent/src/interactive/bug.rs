@@ -1,5 +1,4 @@
-//! `/bug` (upstream `modes/interactive/bug-report.ts`): upload to pi-rust.com, a prefilled pi-rust
-//! issue form, or a zip archive, and the hint after errors that look like pi bugs.
+//! `/bug` exports an archive and offers configured upload and issue destinations.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -21,8 +20,8 @@ use crate::diagnostics::bug_report::{
 };
 use crate::diagnostics::{
     BUG_REPORT_CUSTOM_ENTRY_TYPE, BugReportBundle, BugReportMetadataOptions, BugReportSessionEntryData,
-    BugReportSummaryOptions, UploadBugReportOptions, bug_report_archive_file_name, bug_report_issue_url,
-    bug_report_url, clear_crash_log, collect_bug_report_diagnostics, collect_bug_report_metadata, crash_log_path,
+    BugReportSummaryOptions, UploadBugReportOptions, bug_report_archive_file_name, bug_report_base_url,
+    bug_report_issue_url, clear_crash_log, collect_bug_report_diagnostics, collect_bug_report_metadata, crash_log_path,
     generate_bug_report_summary, read_crash_log, upload_bug_report, write_bug_report_archive,
 };
 use crate::export::ExportTool;
@@ -30,7 +29,7 @@ use crate::export::share::create_share_trailing_entries;
 use crate::resources::brand::APP_NAME;
 use crate::resources::source_info::{SourceOrigin, SourceScope};
 use crate::theme::{ThemeColor, theme};
-use crate::update::release::GITHUB_REPO;
+use crate::update::release::release_repository;
 
 const UPLOAD: &str = "Upload Report";
 const OPEN_ISSUE: &str = "Open GitHub Issue";
@@ -40,7 +39,7 @@ struct BugOptions {
     include_session: bool,
     include_summary: bool,
     upload: bool,
-    open_issue: bool,
+    issue_repo: Option<String>,
 }
 
 fn model_name(session: &AgentSession) -> String {
@@ -59,7 +58,7 @@ impl InteractiveMode {
         }
         self.state.borrow_mut().bug_hint_shown = true;
         let pad = self.state.borrow().output_pad;
-        let text = format!("If this looks like a {APP_NAME} bug, /bug reports it to the pi-rust developers.");
+        let text = format!("If this looks like a {APP_NAME} bug, /bug can prepare a report.");
         self.add_to_chat(component(ThemedText::new(move || theme().fg(ThemeColor::Muted, &text), pad, 0)));
         self.request_render();
     }
@@ -92,16 +91,27 @@ impl InteractiveMode {
             include_summary = self.bug_choice(&title, &["Yes, generate a summary", "No"], &note).await? != "No";
         }
         let description = hint.trim().to_string();
-        let host = url::Url::parse(&bug_report_url()).ok().and_then(|url| url.host_str().map(String::from));
+        let host = bug_report_base_url()
+            .and_then(|value| url::Url::parse(&value).ok())
+            .and_then(|url| url.host_str().map(String::from));
+        let repo = release_repository();
         let summary = if include_summary { format!("written by {}", model_name(&session)) } else { "none".into() };
-        let details = format!(
-            "Description: {}\nTranscript: {}\nSummary: {summary}\n\n{UPLOAD} sends the report only to the pi-rust developer at {}. {OPEN_ISSUE} writes a zip archive to the current directory. It also opens a public issue form on github.com/{GITHUB_REPO}. Attach the zip to the issue only if the contents can be public. Export as Zip only writes the archive.",
+        let mut details = format!(
+            "Description: {}\nTranscript: {}\nSummary: {summary}\n\nExport as Zip writes the archive to the current directory.",
             if description.is_empty() { "none" } else { &description },
             if include_session { "included" } else { "not included" },
-            host.unwrap_or_default(),
         );
-        let delivery =
-            self.bug_choice("Bug report", &[UPLOAD, OPEN_ISSUE, "Export as Zip", "Cancel"], &details).await?;
+        let mut choices = Vec::new();
+        if let Some(host) = host {
+            details.push_str(&format!("\n{UPLOAD} sends the report to {host}."));
+            choices.push(UPLOAD);
+        }
+        if let Some(repo) = &repo {
+            details.push_str(&format!("\n{OPEN_ISSUE} writes the archive and opens the public form on github.com/{repo}. Attach the archive only if its contents can be public."));
+            choices.push(OPEN_ISSUE);
+        }
+        choices.extend(["Export as Zip", "Cancel"]);
+        let delivery = self.bug_choice("Bug report", &choices, &details).await?;
         if delivery == "Cancel" {
             return None;
         }
@@ -111,7 +121,7 @@ impl InteractiveMode {
             include_session,
             include_summary,
             upload: delivery == UPLOAD,
-            open_issue: delivery == OPEN_ISSUE,
+            issue_repo: repo.filter(|_| delivery == OPEN_ISSUE),
         })
     }
 
@@ -177,13 +187,14 @@ impl InteractiveMode {
         }
         self.record_bug_report(&session, &bundle, "zip", Some(path.display().to_string()));
         let exported = format!("Bug report exported to: {}\nReport ID: {id}", path.display());
-        if !options.open_issue {
+        let Some(url) =
+            options.issue_repo.as_deref().and_then(|repo| bug_report_issue_url(&bundle, &archive_name, repo))
+        else {
             return self.show_status(&exported);
-        }
-        let url = bug_report_issue_url(&bundle, &archive_name);
+        };
         pi_ai::auth::oauth::open_browser(&url);
         self.show_status(&format!(
-            "{exported}\nIssue form on {GITHUB_REPO}: {}\nThe issue is public after you submit it. Attach the zip only if the contents can be public.",
+            "{exported}\nIssue form: {}\nThe issue is public after you submit it. Attach the zip only if the contents can be public.",
             hyperlink(&url, &url)
         ));
     }

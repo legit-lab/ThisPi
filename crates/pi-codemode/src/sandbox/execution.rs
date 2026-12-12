@@ -1,9 +1,9 @@
 //! The host side of one execution: relays calls to tools and globals, collects output, and ends
 //! the run on completion, deadline, or cancellation.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, mpsc};
+use std::sync::{Arc, mpsc};
 use std::task::Poll;
 use std::time::Instant;
 
@@ -19,32 +19,9 @@ use super::types::{
     CodemodeStoreWrites, CodemodeSuccess, OnCall, OnIdle, OnStarted, SandboxFunction, Timeout,
 };
 use super::worker::{self, CallTarget, Deterministic, HostReply, WorkerMessage, WorkerSetup};
+use super::{Delivery, SharedRunState, lock_state};
 use crate::identifier::to_codemode_identifier;
 use crate::js::{js_stringify, parse_js_json};
-
-/// What a host-controlled run shares between the run and the handle that answers its calls.
-#[derive(Default)]
-pub(crate) struct RunState {
-    pub finished: bool,
-    /// Result numbers `deliver()` used.
-    pub delivered: HashSet<u64>,
-    /// Calls the script made that no result has answered yet.
-    pub waiting: HashSet<u64>,
-}
-
-pub(crate) type SharedRunState = Arc<Mutex<RunState>>;
-
-pub(crate) fn lock_state(state: &SharedRunState) -> std::sync::MutexGuard<'_, RunState> {
-    state.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// A call's answer, as `deliver()` queued it.
-pub(crate) struct Delivery {
-    pub seq: u64,
-    pub now: f64,
-    pub id: u64,
-    pub outcome: CodemodeOutcome,
-}
 
 /// Callbacks of a host-controlled run: its calls go to the caller, which answers them with `deliver()`.
 pub(crate) struct ControlCallbacks {

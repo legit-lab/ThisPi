@@ -13,9 +13,8 @@ use super::utils::{
     FileOperations, blocks_text, compute_file_lists, extract_file_ops_from_message, format_file_operations,
     serialize_conversation, user_content_text,
 };
-use crate::messages::{
-    convert_to_llm, create_branch_summary_message, create_compaction_summary_message, create_custom_message,
-};
+use crate::messages::{convert_to_llm, create_branch_summary_message, create_compaction_summary_message};
+use crate::session::context::{latest_context_edits, project_entry};
 use crate::session::{Entry, EntryData, SessionManager};
 
 const BRANCH_SUMMARY_PREAMBLE: &str =
@@ -46,17 +45,25 @@ pub struct BranchPreparation {
     pub total_tokens: u64,
 }
 
-/// Entries from `old_leaf` back to (not including) its deepest common ancestor with
-/// `target_id`, oldest first, and that ancestor.
+/// Outgoing entries, oldest first, and the deepest common ancestor with `target_id`.
 pub fn collect_entries_for_branch_summary<'a>(
     session: &'a SessionManager,
     old_leaf: Option<&str>,
     target_id: &str,
 ) -> (Vec<&'a Entry>, Option<String>) {
+    collect_entries_for_branch_summary_at(session, old_leaf, Some(target_id))
+}
+
+/// Like [`collect_entries_for_branch_summary`], with `None` for navigation to the root.
+pub(crate) fn collect_entries_for_branch_summary_at<'a>(
+    session: &'a SessionManager,
+    old_leaf: Option<&str>,
+    new_leaf: Option<&str>,
+) -> (Vec<&'a Entry>, Option<String>) {
     let Some(old_leaf) = old_leaf else { return (Vec::new(), None) };
     let old_path: HashSet<&str> = session.get_branch(Some(old_leaf)).iter().map(|entry| entry.id()).collect();
-    let target_path = session.get_branch(Some(target_id));
-    let ancestor = target_path.iter().rev().find(|entry| old_path.contains(entry.id())).map(|entry| entry.id());
+    let new_path = new_leaf.map_or_else(Vec::new, |id| session.get_branch(Some(id)));
+    let ancestor = new_path.iter().rev().find(|entry| old_path.contains(entry.id())).map(|entry| entry.id());
     let mut entries = Vec::new();
     let mut current = Some(old_leaf);
     while let Some(id) = current.filter(|id| Some(*id) != ancestor) {
@@ -68,17 +75,18 @@ pub fn collect_entries_for_branch_summary<'a>(
     (entries, ancestor.map(String::from))
 }
 
-fn branch_message(entry: &Entry) -> Option<Message> {
+pub(crate) fn resolve_tree_navigation_target(entry: &Entry) -> (Option<&str>, Option<String>) {
+    match entry.data() {
+        EntryData::Message(Message::User(user)) => (entry.parent_id(), Some(user_content_text(&user.content, ""))),
+        EntryData::CustomMessage(custom) => (entry.parent_id(), Some(user_content_text(&custom.content, ""))),
+        _ => (Some(entry.id()), None),
+    }
+}
+
+fn branch_message(entry: &Entry, edit: Option<&Entry>) -> Option<Message> {
     match entry.data() {
         EntryData::Message(Message::ToolResult(_)) => None,
-        EntryData::Message(message) => Some(message.clone()),
-        EntryData::CustomMessage(custom) => Some(create_custom_message(
-            &custom.custom_type,
-            custom.content.clone(),
-            custom.display,
-            custom.details.clone(),
-            entry.timestamp(),
-        )),
+        EntryData::Message(_) | EntryData::CustomMessage(_) => project_entry(entry, edit).into_iter().next(),
         EntryData::BranchSummary(summary) => {
             Some(create_branch_summary_message(&summary.summary, &summary.from_id, entry.timestamp()))
         }
@@ -103,9 +111,10 @@ pub fn prepare_branch_entries(entries: &[&Entry], token_budget: u64) -> BranchPr
             preparation.file_ops.edited.extend(details.modified_files);
         }
     }
+    let edits = latest_context_edits(entries);
     let mut messages = Vec::new();
     for entry in entries.iter().rev() {
-        let Some(message) = branch_message(entry) else { continue };
+        let Some(message) = branch_message(entry, edits.get(entry.id()).copied()) else { continue };
         extract_file_ops_from_message(&message, &mut preparation.file_ops);
         let tokens = estimate_tokens(&message);
         if token_budget > 0 && preparation.total_tokens + tokens > token_budget {
@@ -266,27 +275,20 @@ pub async fn navigate_tree(
     model: Option<&Model>,
     options: &BranchSummaryOptions,
 ) -> anyhow::Result<TreeNavigation> {
-    let old_leaf = session.leaf_id().map(String::from);
-    if old_leaf.as_deref() == Some(request.target_id.as_str()) {
-        return Ok(TreeNavigation::default());
-    }
-    let Some(target) = session.get_entry(&request.target_id).cloned() else {
+    let old_leaf = session.leaf_id();
+    let Some(target) = session.get_entry(&request.target_id) else {
         anyhow::bail!("Entry {} not found", request.target_id)
     };
-    let (collected, _) = collect_entries_for_branch_summary(session, old_leaf.as_deref(), &request.target_id);
+    let (new_leaf, editor_text) = resolve_tree_navigation_target(target);
+    if old_leaf == Some(target.id()) && new_leaf == old_leaf {
+        return Ok(TreeNavigation::default());
+    }
+    let (collected, _) = collect_entries_for_branch_summary_at(session, old_leaf, new_leaf);
+    let new_leaf = new_leaf.map(String::from);
     let entries: Vec<Entry> = collected.into_iter().cloned().collect();
     let summary = match branch_summary_for(&entries, &mut request, model, options).await? {
         Ok(summary) => summary,
         Err(cancelled) => return Ok(cancelled),
-    };
-    let (new_leaf, editor_text) = match target.data() {
-        EntryData::Message(Message::User(user)) => {
-            (target.parent_id().map(String::from), Some(user_content_text(&user.content, "")))
-        }
-        EntryData::CustomMessage(custom) => {
-            (target.parent_id().map(String::from), Some(user_content_text(&custom.content, "")))
-        }
-        _ => (Some(request.target_id.clone()), None),
     };
     let label = request.label.filter(|label| !label.is_empty());
     let mut summary_entry_id = None;

@@ -1,13 +1,7 @@
 //! The engine that runs extensions: `--extension-runtime`, then `PI_EXTENSION_RUNTIME`, then the
 //! `extensionRuntime` setting. Node falls back to QuickJS with one warning per load.
 
-use std::collections::{BTreeSet, VecDeque};
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
-
-use pi_js::JsBackend;
-use pi_js::node_backend::{MIN_NODE_MAJOR, NODE_PATH_ENV, find_executable, probe};
-use serde_json::Value;
 
 use super::loader::LoadEntry;
 use super::runner::ExtensionRunner;
@@ -17,12 +11,10 @@ pub use crate::settings::schema::ExtensionRuntime;
 /// Environment variable that selects the extension runtime when no CLI flag does.
 pub const RUNTIME_ENV: &str = "PI_EXTENSION_RUNTIME";
 
-/// Directory levels under a package root searched for `.node` addons.
-const ADDON_SCAN_DEPTH: usize = 4;
-/// Directory levels above an entry file searched for its `package.json`.
-const MANIFEST_SEARCH_DEPTH: usize = 3;
-/// Directory entries and dependency lookups inspected per loaded package.
-const ADDON_SCAN_BUDGET: usize = 20_000;
+#[cfg(feature = "compatibility")]
+use self::compatibility::{fallback_warning, select_backend};
+#[cfg(feature = "compatibility")]
+use pi_js::JsBackend;
 
 /// The requested runtime: `cli`, then `env`, then `settings`. An invalid `env` value is skipped
 /// with a warning.
@@ -44,130 +36,146 @@ pub fn resolve_runtime(
     }
 }
 
-/// Whether a loaded package requests Node or ships a native addon in its tree or its dependencies.
-pub fn wants_node(entries: &[LoadEntry]) -> bool {
-    let roots: BTreeSet<PathBuf> = entries.iter().filter_map(package_root).collect();
-    roots.iter().any(|root| package_wants_node(root))
-}
+#[cfg(feature = "compatibility")]
+mod compatibility {
+    use super::{ExtensionRuntime, LoadEntry, RuntimeDiagnostic};
+    use pi_js::JsBackend;
+    use pi_js::node_backend::{MIN_NODE_MAJOR, NODE_PATH_ENV, find_executable, probe};
+    use serde_json::Value;
+    use std::collections::{BTreeSet, VecDeque};
+    use std::path::{Path, PathBuf};
 
-fn package_root(entry: &LoadEntry) -> Option<PathBuf> {
-    let start =
-        if entry.resolved_path.is_dir() { entry.resolved_path.as_path() } else { entry.resolved_path.parent()? };
-    start
-        .ancestors()
-        .take(MANIFEST_SEARCH_DEPTH)
-        .take_while(|dir| dir.file_name().is_none_or(|name| name != "node_modules"))
-        .find(|dir| dir.join("package.json").is_file())
-        .map(Path::to_path_buf)
-}
+    const ADDON_SCAN_DEPTH: usize = 4;
+    const MANIFEST_SEARCH_DEPTH: usize = 3;
+    pub(super) const ADDON_SCAN_BUDGET: usize = 20_000;
 
-fn package_wants_node(root: &Path) -> bool {
-    let root = pi_js::resolve::canonical(root);
-    let mut pending = VecDeque::from([root.clone()]);
-    let mut seen = BTreeSet::from([root.clone()]);
-    let mut budget = ADDON_SCAN_BUDGET;
-    while let Some(package) = pending.pop_front() {
-        let manifest: Value = std::fs::read_to_string(package.join("package.json"))
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default();
-        let extension = package == root;
-        if extension && manifest["pi"]["runtime"].as_str().is_some_and(|runtime| runtime.eq_ignore_ascii_case("node")) {
-            return true;
-        }
-        if scan_for_addon(&package, ADDON_SCAN_DEPTH, &mut budget, extension) {
-            return true;
-        }
-        for field in ["dependencies", "optionalDependencies"] {
-            let Some(deps) = manifest[field].as_object() else { continue };
-            for name in deps.keys() {
-                if budget == 0 {
-                    return false;
-                }
-                budget -= 1;
-                if let Some(dir) = installed_dependency(&package, name, &mut budget)
-                    && seen.insert(dir.clone())
-                {
-                    pending.push_back(dir);
+    pub(super) fn wants_node(entries: &[LoadEntry]) -> bool {
+        let roots: BTreeSet<PathBuf> = entries.iter().filter_map(package_root).collect();
+        roots.iter().any(|root| package_wants_node(root))
+    }
+
+    fn package_root(entry: &LoadEntry) -> Option<PathBuf> {
+        let start =
+            if entry.resolved_path.is_dir() { entry.resolved_path.as_path() } else { entry.resolved_path.parent()? };
+        start
+            .ancestors()
+            .take(MANIFEST_SEARCH_DEPTH)
+            .take_while(|dir| dir.file_name().is_none_or(|name| name != "node_modules"))
+            .find(|dir| dir.join("package.json").is_file())
+            .map(Path::to_path_buf)
+    }
+
+    fn package_wants_node(root: &Path) -> bool {
+        let root = pi_js::resolve::canonical(root);
+        let mut pending = VecDeque::from([root.clone()]);
+        let mut seen = BTreeSet::from([root.clone()]);
+        let mut budget = ADDON_SCAN_BUDGET;
+        while let Some(package) = pending.pop_front() {
+            let manifest: Value = std::fs::read_to_string(package.join("package.json"))
+                .ok()
+                .and_then(|text| serde_json::from_str(&text).ok())
+                .unwrap_or_default();
+            let extension = package == root;
+            if extension
+                && manifest["pi"]["runtime"].as_str().is_some_and(|runtime| runtime.eq_ignore_ascii_case("node"))
+            {
+                return true;
+            }
+            if scan_for_addon(&package, ADDON_SCAN_DEPTH, &mut budget, extension) {
+                return true;
+            }
+            for field in ["dependencies", "optionalDependencies"] {
+                let Some(deps) = manifest[field].as_object() else { continue };
+                for name in deps.keys() {
+                    if budget == 0 {
+                        return false;
+                    }
+                    budget -= 1;
+                    if let Some(dir) = installed_dependency(&package, name, &mut budget)
+                        && seen.insert(dir.clone())
+                    {
+                        pending.push_back(dir);
+                    }
                 }
             }
+            if budget == 0 {
+                break;
+            }
         }
-        if budget == 0 {
-            break;
+        false
+    }
+
+    /// Resolve only a bare npm name, using the nearest installed package as Node does.
+    pub(super) fn installed_dependency(package: &Path, name: &str, budget: &mut usize) -> Option<PathBuf> {
+        let valid_part = |part: &str| {
+            !part.is_empty()
+                && !part.starts_with('.')
+                && part != "node_modules"
+                && part.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.~".contains(&b))
+        };
+        let valid = match name.strip_prefix('@') {
+            Some(scoped) => scoped.split_once('/').is_some_and(|(scope, name)| valid_part(scope) && valid_part(name)),
+            None => valid_part(name),
+        };
+        if !valid {
+            return None;
+        }
+        for ancestor in package.ancestors().filter(|dir| dir.file_name().is_none_or(|last| last != "node_modules")) {
+            *budget = budget.checked_sub(1)?;
+            let dir = ancestor.join("node_modules").join(name);
+            if dir.is_dir() {
+                return dir.join("package.json").is_file().then(|| pi_js::resolve::canonical(&dir));
+            }
+        }
+        None
+    }
+
+    fn scan_for_addon(dir: &Path, depth_left: usize, budget: &mut usize, include_node_modules: bool) -> bool {
+        let Ok(entries) = std::fs::read_dir(dir) else { return false };
+        let mut subdirs = Vec::new();
+        for entry in entries.flatten() {
+            if *budget == 0 {
+                return false;
+            }
+            *budget -= 1;
+            let Ok(kind) = entry.file_type() else { continue };
+            let path = entry.path();
+            if kind.is_file() && path.extension().is_some_and(|extension| extension == "node") {
+                return true;
+            }
+            if kind.is_dir() && depth_left > 0 && !skip_dir(dir, &entry.file_name(), include_node_modules) {
+                subdirs.push(path);
+            }
+        }
+        subdirs.iter().any(|subdir| scan_for_addon(subdir, depth_left - 1, budget, include_node_modules))
+    }
+
+    fn skip_dir(parent: &Path, name: &std::ffi::OsStr, include_node_modules: bool) -> bool {
+        name == ".git"
+            || (!include_node_modules && name == "node_modules")
+            || (name == ".bin" && parent.file_name().is_some_and(|parent| parent == "node_modules"))
+    }
+
+    /// The backend for `runtime`, or why Node cannot run when it was asked for.
+    pub(super) fn select_backend(runtime: ExtensionRuntime, entries: &[LoadEntry]) -> Result<JsBackend, String> {
+        match runtime {
+            ExtensionRuntime::QuickJs => Ok(JsBackend::QuickJs),
+            ExtensionRuntime::Auto if !wants_node(entries) => Ok(JsBackend::QuickJs),
+            ExtensionRuntime::Node | ExtensionRuntime::Auto => node_backend(),
+            ExtensionRuntime::Native => Err("Native uses the Rust extension host".into()),
         }
     }
-    false
-}
 
-/// Resolve only a bare npm name, using the nearest installed package as Node does.
-fn installed_dependency(package: &Path, name: &str, budget: &mut usize) -> Option<PathBuf> {
-    let valid_part = |part: &str| {
-        !part.is_empty()
-            && !part.starts_with('.')
-            && part != "node_modules"
-            && part.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.~".contains(&b))
-    };
-    let valid = match name.strip_prefix('@') {
-        Some(scoped) => scoped.split_once('/').is_some_and(|(scope, name)| valid_part(scope) && valid_part(name)),
-        None => valid_part(name),
-    };
-    if !valid {
-        return None;
+    fn node_backend() -> Result<JsBackend, String> {
+        let executable = find_executable()
+            .ok_or_else(|| format!("Node {MIN_NODE_MAJOR} or later was not found on PATH or in {NODE_PATH_ENV}"))?;
+        probe(&executable).map_err(|error| error.to_string())?;
+        Ok(JsBackend::Node { executable })
     }
-    for ancestor in package.ancestors().filter(|dir| dir.file_name().is_none_or(|last| last != "node_modules")) {
-        *budget = budget.checked_sub(1)?;
-        let dir = ancestor.join("node_modules").join(name);
-        if dir.is_dir() {
-            return dir.join("package.json").is_file().then(|| pi_js::resolve::canonical(&dir));
-        }
+
+    pub(super) fn fallback_warning(reason: &str) -> RuntimeDiagnostic {
+        RuntimeDiagnostic::warning(format!("Cannot run extensions on Node: {reason}. Using QuickJS."))
     }
-    None
-}
-
-fn scan_for_addon(dir: &Path, depth_left: usize, budget: &mut usize, include_node_modules: bool) -> bool {
-    let Ok(entries) = std::fs::read_dir(dir) else { return false };
-    let mut subdirs = Vec::new();
-    for entry in entries.flatten() {
-        if *budget == 0 {
-            return false;
-        }
-        *budget -= 1;
-        let Ok(kind) = entry.file_type() else { continue };
-        let path = entry.path();
-        if kind.is_file() && path.extension().is_some_and(|extension| extension == "node") {
-            return true;
-        }
-        if kind.is_dir() && depth_left > 0 && !skip_dir(dir, &entry.file_name(), include_node_modules) {
-            subdirs.push(path);
-        }
-    }
-    subdirs.iter().any(|subdir| scan_for_addon(subdir, depth_left - 1, budget, include_node_modules))
-}
-
-fn skip_dir(parent: &Path, name: &std::ffi::OsStr, include_node_modules: bool) -> bool {
-    name == ".git"
-        || (!include_node_modules && name == "node_modules")
-        || (name == ".bin" && parent.file_name().is_some_and(|parent| parent == "node_modules"))
-}
-
-/// The backend for `runtime`, or why Node cannot run when it was asked for.
-pub fn select_backend(runtime: ExtensionRuntime, entries: &[LoadEntry]) -> Result<JsBackend, String> {
-    match runtime {
-        ExtensionRuntime::QuickJs => Ok(JsBackend::QuickJs),
-        ExtensionRuntime::Auto if !wants_node(entries) => Ok(JsBackend::QuickJs),
-        ExtensionRuntime::Node | ExtensionRuntime::Auto => node_backend(),
-    }
-}
-
-fn node_backend() -> Result<JsBackend, String> {
-    let executable = find_executable()
-        .ok_or_else(|| format!("Node {MIN_NODE_MAJOR} or later was not found on PATH or in {NODE_PATH_ENV}"))?;
-    probe(&executable).map_err(|error| error.to_string())?;
-    Ok(JsBackend::Node { executable })
-}
-
-fn fallback_warning(reason: &str) -> RuntimeDiagnostic {
-    RuntimeDiagnostic::warning(format!("Cannot run extensions on Node: {reason}. Using QuickJS."))
 }
 
 /// Start the runner on the resolved backend. `requested` is the CLI choice, kept for reloads.
@@ -179,30 +187,57 @@ pub(crate) async fn start_runner(
     let env = pi_ai::env::process_env_value(RUNTIME_ENV);
     let (runtime, env_warning) = resolve_runtime(requested, env.as_deref(), services.settings.extension_runtime());
     let mut diagnostics: Vec<RuntimeDiagnostic> = env_warning.into_iter().map(RuntimeDiagnostic::warning).collect();
+    #[cfg(not(feature = "compatibility"))]
+    if runtime != ExtensionRuntime::Native {
+        diagnostics.push(RuntimeDiagnostic::warning(format!(
+            "Ignoring extension runtime '{}'. This build uses the Native Rust host.",
+            runtime.as_str()
+        )));
+    }
+    #[cfg(feature = "compatibility")]
+    if runtime != ExtensionRuntime::Native {
+        let started = start_compatibility(services, entries, runtime, &mut diagnostics).await;
+        if let (Ok(runner), Some(requested)) = (&started, requested) {
+            runner.set_requested_runtime(requested);
+        }
+        return (started, diagnostics);
+    }
+    #[cfg(not(feature = "compatibility"))]
+    let _entries = entries;
+    let runner = ExtensionRunner::start_native(&services.cwd, &services.agent_dir, services.model_runtime.clone());
+    runner.set_requested_runtime(ExtensionRuntime::Native);
+    (Ok(runner), diagnostics)
+}
+
+#[cfg(feature = "compatibility")]
+async fn start_compatibility(
+    services: &AgentSessionServices,
+    entries: &[LoadEntry],
+    runtime: ExtensionRuntime,
+    diagnostics: &mut Vec<RuntimeDiagnostic>,
+) -> anyhow::Result<Arc<ExtensionRunner>> {
     let backend = select_backend(runtime, entries).unwrap_or_else(|reason| {
         diagnostics.push(fallback_warning(&reason));
         JsBackend::QuickJs
     });
     let start =
         |backend| ExtensionRunner::start(&services.cwd, &services.agent_dir, services.model_runtime.clone(), backend);
-    let started = match start(backend.clone()).await {
+    match start(backend.clone()).await {
         Err(error) if backend != JsBackend::QuickJs => {
             diagnostics.push(fallback_warning(&format!("{error:#}")));
             start(JsBackend::QuickJs).await
         }
         started => started,
-    };
-    if let (Ok(runner), Some(requested)) = (&started, requested) {
-        runner.set_requested_runtime(requested);
     }
-    (started, diagnostics)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "compatibility"))]
 mod tests {
+    use super::compatibility::{ADDON_SCAN_BUDGET, installed_dependency, wants_node};
     use super::*;
     use crate::resources::source_info::SourceInfo;
     use ExtensionRuntime::{Auto, Node, QuickJs};
+    use std::path::{Path, PathBuf};
 
     fn write(path: &Path, text: &str) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -298,8 +333,14 @@ mod tests {
         let mut packaged = LoadEntry::file(installed.join("extensions/index.ts"));
         let base_dir = Some(installed.join("extensions").display().to_string());
         let (path, source) = (packaged.path.clone(), "npm:@scope/native".to_string());
-        packaged.source_info =
-            Some(SourceInfo { path, source, scope: Default::default(), origin: Default::default(), base_dir });
+        packaged.source_info = Some(SourceInfo {
+            path,
+            source,
+            scope: Default::default(),
+            origin: Default::default(),
+            base_dir,
+            changelog_path: None,
+        });
         assert!(wants_node(&[packaged]));
         assert!(!wants_node(&entry(other)), "the walk stops at node_modules");
         assert!(!wants_node(&entry(plain.join("extensions/index.ts"))));

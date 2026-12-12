@@ -22,7 +22,7 @@ pub const MODEL_REFRESH_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Clone, Debug, Default)]
 pub struct CatalogConfig {
-    /// pi-rust.com by default.
+    /// Optional server for bundled provider overlays.
     pub catalog_base_url: Option<String>,
     /// Generation time of the bundled catalog; an older remote overlay is ignored.
     pub local_generated_at: Option<i64>,

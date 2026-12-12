@@ -1,6 +1,6 @@
 # Parity playbook
 
-pi-rust ports each feature of the TypeScript pi monorepo ([earendil-works/pi](https://github.com/earendil-works/pi)). This playbook tells you what to compare, how to find gaps, and how to close them. People and coding agents (Claude Code, Codex, Cursor) use the same steps.
+ThisPi ports features of the TypeScript pi monorepo. This playbook describes how to compare the codebases, find gaps, and close them. [earendil-works/pi](https://github.com/earendil-works/pi)
 
 ## Sources of truth
 
@@ -30,7 +30,7 @@ cargo xtask parity --upstream ../pi-upstream --out parity-report.md
 
 `--strict` exits with status 1 when a finding is not in the allowlist. The report is a text comparison, so check each finding in the code before you act on it.
 
-| Section | Upstream | pi-rust |
+| Section | Upstream | ThisPi |
 | --- | --- | --- |
 | Commits after `syncedCommit` | `git log` on `packages/` | commit messages that name the upstream short SHA |
 | CLI flags | `packages/coding-agent/src/cli/args.ts` | `crates/pi-coding-agent/src/cli.rs`, `cli_help.rs` |
@@ -56,14 +56,14 @@ For each finding:
    - List it in `GAPS.md` with what blocks it.
 3. Put one upstream commit or one gap in each change. A large item (for example the chord2 runtime) gets its own branch and PR.
 
-To fix a model catalog finding, do not edit `crates/pi-ai/models.json` by hand. Regenerate it from the data of a Parity run:
+Regenerate `crates/pi-ai/models.json` with the data from a Parity run. Set `THISPI_RELEASE_REPO` to the authorized ThisPi GitHub repository in `owner/repo` form to download the artifact.
 
 ```sh
-gh run download <run-id> -R yannelli/pi-rust -n upstream-model-data -D ../model-data
+gh run download <run-id> -R "$THISPI_RELEASE_REPO" -n upstream-model-data -D ../model-data
 cargo xtask models ../model-data
 ```
 
-`cargo xtask models` does not change `crates/pi-ai/models.extra.json`. That file holds the providers and models that only pi-rust has, such as `anthropic/claude-mythos-5-2`. When the regenerated `models.json` lists a model of that file, delete the model from `models.extra.json`.
+`cargo xtask models` does not change `crates/pi-ai/models.extra.json`. That file holds the providers and models that ThisPi adds, such as `anthropic/claude-mythos-5-2`. When the regenerated `models.json` lists a model of that file, delete the model from `models.extra.json`.
 
 `cargo xtask models` also copies `generatedAt` from the `.manifest.json` of the data to `crates/pi-ai/models.manifest.json`. It stops when the manifest is missing. The Parity artifact includes the hidden `.manifest.json` only when its upload step sets `include-hidden-files: true`. Without the manifest, run `npm ci --ignore-scripts` and `npm run hydrate-model-data -w packages/ai` in an upstream checkout, then use `packages/ai/src/providers/data`.
 

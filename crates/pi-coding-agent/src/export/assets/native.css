@@ -1,0 +1,29 @@
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  padding: 1rem;
+  font: 1rem/1.5 system-ui, sans-serif;
+  background: var(--exportPageBg, #21252c);
+  color: var(--text, #eee);
+}
+main { max-width: 72rem; margin: auto; }
+h1, h2, h3, summary, .metadata { overflow-wrap: anywhere; }
+header, article, details.card {
+  background: var(--exportCardBg, #282c34);
+  border: 1px solid var(--borderMuted, #666);
+  border-radius: .5rem;
+  padding: .75rem 1rem;
+  margin: .75rem 0;
+}
+article.user { background: var(--userMessageBg, var(--exportCardBg)); color: var(--userMessageText, var(--text)); }
+article.tool { background: var(--toolPendingBg, var(--exportCardBg)); color: var(--toolOutput, var(--text)); }
+article.info { background: var(--exportInfoBg, var(--exportCardBg)); }
+header h1, article h3 { margin: 0 0 .5rem; }
+.metadata { color: var(--muted, inherit); }
+.error { color: var(--error, inherit); }
+details { margin: .5rem 0; }
+summary { cursor: pointer; font-weight: 600; }
+.text, pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.text { margin: .5rem 0; }
+pre { font-family: ui-monospace, monospace; }
+img { display: block; max-width: 100%; height: auto; margin: .5rem 0; }

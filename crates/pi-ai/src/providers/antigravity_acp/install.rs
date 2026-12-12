@@ -94,9 +94,10 @@ pub(crate) fn release() -> Option<Release> {
 }
 
 pub(crate) fn root() -> Result<PathBuf, String> {
-    let home =
-        std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).ok_or("Cannot find the home directory")?;
-    Ok(PathBuf::from(home).join(".local/opt/agy-acp"))
+    super::process::home_dirs(&|name| std::env::var(name).ok())
+        .next()
+        .map(|home| home.join(".local/opt/agy-acp"))
+        .ok_or_else(|| "Cannot find the home directory".into())
 }
 
 fn hex(bytes: &[u8]) -> String {

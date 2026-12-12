@@ -9,6 +9,10 @@ rust-version.workspace = true
 publish = false
 autotests = false
 
+[package.metadata.cargo-machete]
+# src/evals.rs loads evals/tui-oracle.rs, which uses pi_tui::testing.
+ignored = ["pi-tui"]
+
 [[test]]
 name = "integration"
 path = "tests/main.rs"

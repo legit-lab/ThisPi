@@ -100,6 +100,8 @@ pub struct Usage {
     /// Reasoning tokens, a subset of `output`, when the provider reports them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_output: Option<u64>,
     pub total_tokens: u64,
     pub cost: Cost,
 }
@@ -108,7 +110,7 @@ impl Usage {
     /// Fill `cost` from per-million-token model prices. The highest tier whose threshold the
     /// total input exceeds prices the whole request; 1h cache writes cost twice the input rate.
     pub fn apply_cost(&mut self, cost: &ModelCost) {
-        let input_tokens = self.input + self.cache_read + self.cache_write;
+        let input_tokens = self.input.saturating_add(self.cache_read).saturating_add(self.cache_write);
         let (mut rates, mut threshold) = ((cost.input, cost.output, cost.cache_read, cost.cache_write), None);
         for tier in &cost.tiers {
             if input_tokens > tier.input_tokens_above && threshold.is_none_or(|above| tier.input_tokens_above > above) {

@@ -1,13 +1,23 @@
 # Development Rules
 
+- ThisPi maintains its own distribution. Start with [status](docs/STATUS.md) and the [roadmap](docs/ROADMAP.md). Keep the original TypeScript Pi as the behavioral reference.
+- Kullanıcıyla her zaman Türkçe konuş.
 - Rust-only port of the TypeScript pi harness. Keep JSON field names, session files, and config paths compatible with upstream pi.
-- After code changes run `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`, and the tests of the crates you changed. Before a PR run `cargo test --workspace --locked --no-fail-fast`. Fix every warning.
 - Tests must not use real provider APIs or keys: use `pi_ai::providers::faux` or a local mock HTTP server.
 - Providers emit events only through `pi_ai::MessageBuilder`, and every stream must end with `Done` or `Error`.
 - Keep comments short and only where the code cannot say it. No `unsafe` code.
 - Regenerate `crates/pi-ai/models.json` from upstream catalog data instead of editing many entries by hand.
 - Commit messages use Conventional Commits (`feat(scope): ...`, `fix: ...`, `feat!:` for breaking changes); the release workflow derives versions and CHANGELOG.md from them. Never edit versions or CHANGELOG.md by hand; use `cargo xtask`.
 - Never commit unless asked.
+- Build the distributable CLI with `cargo build --locked -p pi-coding-agent --bin pi --no-default-features --features native`. Check normal and build edges with `cargo tree`. Keep JavaScript engines and launchers in the explicit `compatibility` feature and run the Native SDK fixture before release.
+
+# Lightweight verification
+
+- For small Rust changes, check formatting, run only the relevant unit and integration tests, and run Clippy with `-D warnings` on affected crates only.
+- Keep routine development checks focused. Run the full locked workspace suite only for major integration changes or releases. Full parity checks and cross-platform CI are release requirements.
+- Repeat a test run only after a relevant change or for a specific diagnostic or verification reason. Benchmark only when the task needs a measurement. Full rebuilds are opt-in.
+- Reuse the existing Cargo target directory. Never clean it automatically.
+- Keep test output concise and record the exact commands and results. [Build hygiene](docs/BUILD_HYGIENE.md)
 
 # Parity with upstream
 
@@ -36,5 +46,8 @@ All documents are listed in [docs/INDEX.md](docs/INDEX.md).
 
 # Shared state
 
-- Ask before adding a dependency, pushing to `main`, merging, or changing GitHub settings. Opening a PR from a branch is fine when the task asks for one.
+- Update [status](docs/STATUS.md) after each milestone with actual test results, remaining work, and exact [upstream progress](docs/UPSTREAM_SYNC.md). Record decisions in [DECISIONS.md](docs/DECISIONS.md).
+- Use the `rust-quality` skill and `python scripts/audit-baseline.py` for Rust work. Record the raw strict audit state. Reserve the full ohmyrust gate for significant integration or release verification. Preserve the versioned native extension protocol and compatibility runtime. Keep batches small and avoid new production panics, silent error drops, and locks across await.
+- OpenCode subagents inherit the selected model. Give each agent explicit file ownership, delegate independent work only, and limit concurrent implementation agents to three. The main agent reviews changes and verification.
+- Ask before adding a dependency or changing GitHub settings. Creating a remote repository, pushing, opening a remote PR, merging, and publishing a release require explicit authorization.
 - One change per PR. Name the upstream commits or `unsupported.rs` entries it closes.

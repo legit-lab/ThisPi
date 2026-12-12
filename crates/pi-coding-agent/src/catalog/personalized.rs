@@ -1,6 +1,6 @@
-//! Account-scoped catalogs: each network refresh narrows the catalog (bundled models plus a newer
-//! pi-rust.com catalog) to the models the credential may use and saves the result, which then replaces
-//! the catalog, offline too (upstream `withPersonalizedCatalog`).
+//! Account-scoped catalogs: each network refresh narrows the bundled models and any configured
+//! remote overlay to the models the credential may use. The saved result then replaces the catalog,
+//! including offline (upstream `withPersonalizedCatalog`).
 
 use std::sync::{Arc, RwLock};
 
@@ -12,8 +12,7 @@ use pi_ai::model_lists::{AccountModelList, ModelListContext, Personalized, list_
 
 use super::refresh::{DynamicCatalog, Persist, RefreshContext};
 use super::remote::{
-    DEFAULT_CATALOG_BASE_URL, REMOTE_CATALOG_REFRESH_INTERVAL_MS, is_newer, merge_models, read_catalog, remote_models,
-    request_catalog,
+    REMOTE_CATALOG_REFRESH_INTERVAL_MS, is_newer, merge_models, read_catalog, remote_models, request_catalog,
 };
 use super::store::ModelsStoreEntry;
 use crate::model_resolver::default_model_for;
@@ -44,7 +43,7 @@ pub struct PersonalizedCatalog {
     provider_id: String,
     builtin: Vec<Model>,
     personalize: Personalize,
-    catalog_base_url: String,
+    catalog_base_url: Option<String>,
     local_generated_at: Option<i64>,
     provider_base_url: Option<String>,
     interval: Option<i64>,
@@ -60,7 +59,7 @@ impl PersonalizedCatalog {
             provider_id: provider_id.into(),
             builtin,
             personalize,
-            catalog_base_url: DEFAULT_CATALOG_BASE_URL.into(),
+            catalog_base_url: None,
             local_generated_at: None,
             provider_base_url: None,
             interval: None,
@@ -70,9 +69,9 @@ impl PersonalizedCatalog {
         }
     }
 
-    /// The catalog server, and the generation time of the bundled models.
+    /// The optional catalog server and the generation time of the bundled models.
     pub fn with_catalog(mut self, base_url: Option<&str>, local_generated_at: Option<i64>) -> Self {
-        self.catalog_base_url = base_url.unwrap_or(DEFAULT_CATALOG_BASE_URL).trim_end_matches('/').to_string();
+        self.catalog_base_url = base_url.map(|url| url.trim_end_matches('/').to_string());
         self.local_generated_at = local_generated_at;
         self
     }
@@ -172,23 +171,27 @@ impl DynamicCatalog for PersonalizedCatalog {
         if !context.allow_network || context.cancel.is_cancelled() || self.is_fresh(context) {
             return Ok(());
         }
-        let response =
-            request_catalog(&self.client, &self.catalog_base_url, &self.provider_id, None, context.cancel).await?;
+        let mut remote = Vec::new();
+        if let Some(base_url) = self.catalog_base_url.as_deref() {
+            let response = request_catalog(&self.client, base_url, &self.provider_id, None, context.cancel).await?;
+            if context.cancel.is_cancelled() {
+                return Ok(());
+            }
+            let status = response.status().as_u16();
+            if status != 404 && status != 501 {
+                anyhow::ensure!(
+                    response.status().is_success(),
+                    "Model catalog request failed for {}: {status}",
+                    self.provider_id
+                );
+                let catalog = read_catalog(&self.provider_id, response).await?;
+                if is_newer(catalog.last_modified, self.local_generated_at) {
+                    remote = catalog.models;
+                }
+            }
+        }
         if context.cancel.is_cancelled() {
             return Ok(());
-        }
-        let status = response.status().as_u16();
-        let mut remote = Vec::new();
-        if status != 404 && status != 501 {
-            anyhow::ensure!(
-                response.status().is_success(),
-                "Model catalog request failed for {}: {status}",
-                self.provider_id
-            );
-            let catalog = read_catalog(&self.provider_id, response).await?;
-            if is_newer(catalog.last_modified, self.local_generated_at) {
-                remote = catalog.models;
-            }
         }
         let catalog = merge_models(self.builtin.clone(), &remote);
         let personalized = (self.personalize)(catalog, self.list_context(context)).await.map_err(anyhow::Error::msg)?;

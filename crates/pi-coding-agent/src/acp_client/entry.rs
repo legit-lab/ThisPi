@@ -30,6 +30,14 @@ pub struct AcpAgentEntry {
     pub login_command: Option<Vec<String>>,
 }
 
+impl AcpAgentEntry {
+    pub(crate) fn requires_compatibility(&self) -> bool {
+        !cfg!(feature = "compatibility")
+            && matches!(self.source.as_str(), "builtin" | "registry")
+            && self.command == "npx"
+    }
+}
+
 fn enabled_default() -> bool {
     true
 }

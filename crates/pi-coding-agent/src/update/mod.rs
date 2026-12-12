@@ -1,7 +1,7 @@
-//! Self-update for release installs (`pi update`): find the newest GitHub release of
-//! pi-rust, download the archive for this target, check it against `SHA256SUMS`, and replace
-//! the running binary. Cargo and Homebrew installs are pointed at their own update command.
+//! Self-update for archive installs (`pi update --self`) using the configured ThisPi releases.
+//! Cargo and Homebrew installs keep their own update command.
 
+pub(crate) mod custom;
 pub mod install;
 pub mod release;
 
@@ -17,8 +17,8 @@ pub use install::{
     detect_install_method, extract_binary, parse_sha256sums, replace_executable, sha256_hex, verify_checksum,
 };
 pub use release::{
-    ArchiveKind, GITHUB_REPO, GitHubRelease, ReleaseAsset, ReleaseSource, UpdateError, archive_name, binary_name,
-    github_api_url, release_target, select_assets,
+    ArchiveKind, GitHubRelease, ReleaseAsset, ReleaseSource, UpdateError, archive_name, binary_name, github_api_url,
+    release_target, select_assets,
 };
 
 use crate::platform::version_check::is_newer_package_version;
@@ -49,7 +49,7 @@ pub async fn plan_self_update(
     cancel: &CancellationToken,
 ) -> Result<SelfUpdatePlan, UpdateError> {
     let release = source.latest_release(cancel).await.map_err(|error| match error {
-        UpdateError::Cancelled => UpdateError::Cancelled,
+        UpdateError::Cancelled | UpdateError::Unsupported(_) => error,
         other => UpdateError::Network(format!("Could not determine latest pi version: {other}")),
     })?;
     let should_run = force || is_newer_package_version(release.version(), current_version);

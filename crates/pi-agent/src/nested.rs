@@ -44,6 +44,7 @@ pub fn combine_usage(first: &Usage, second: &Usage) -> Usage {
         cache_write: first.cache_write + second.cache_write,
         cache_write_1h: optional(first.cache_write_1h, second.cache_write_1h),
         reasoning: optional(first.reasoning, second.reasoning),
+        image_output: optional(first.image_output, second.image_output),
         total_tokens: first.total_tokens + second.total_tokens,
         cost: Cost {
             input: first.cost.input + second.cost.input,

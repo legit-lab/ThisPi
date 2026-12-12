@@ -1,0 +1,18 @@
+{
+  "name": "code-review",
+  "version": "0.1.0",
+  "description": "Check added Git diff lines for conflict markers and whitespace",
+  "author": "ThisPi contributors",
+  "license": "MIT",
+  "pi": {
+    "native": [{"command": "bin/code-review"}],
+    "plugin": {
+      "schemaVersion": 1,
+      "protocolVersion": 1,
+      "sdkVersion": "0.5.28",
+      "minPiVersion": "0.12.45",
+      "capabilities": ["tools"],
+      "permissions": ["subprocess"]
+    }
+  }
+}

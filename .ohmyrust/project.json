@@ -1,0 +1,6 @@
+{
+  "workspace": true,
+  "fmt_args": ["fmt", "--all", "--", "--check"],
+  "clippy_args": ["clippy", "--workspace", "--all-targets", "--locked", "--", "-D", "warnings"],
+  "test_args": ["test", "--workspace", "--locked", "--no-fail-fast"]
+}

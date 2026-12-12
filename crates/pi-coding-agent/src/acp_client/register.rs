@@ -72,8 +72,11 @@ fn config(name: &str, id: &str, state: &HostState, provider: &str) -> Value {
 pub fn sync(runtime: &Arc<ModelRuntime>, settings: &SettingsManager, agent_dir: &Path) {
     host::install(agent_dir, runtime);
     let state = host::read_state(agent_dir);
-    let entries: Vec<AcpAgentEntry> =
-        store::list(settings).into_iter().map(|(entry, _)| entry).filter(|entry| entry.enabled).collect();
+    let entries: Vec<AcpAgentEntry> = store::list(settings)
+        .into_iter()
+        .map(|(entry, _)| entry)
+        .filter(|entry| entry.enabled && !entry.requires_compatibility())
+        .collect();
     acp::set_agents(entries.iter().map(launch).collect());
     let mut registered = REGISTERED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let current: BTreeSet<String> = entries.iter().map(|entry| provider_id(&entry.id)).collect();

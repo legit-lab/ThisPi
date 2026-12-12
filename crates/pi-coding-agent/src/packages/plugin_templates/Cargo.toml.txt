@@ -1,0 +1,19 @@
+[package]
+name = "__ID__"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[profile.dev]
+debug = 0
+incremental = false
+
+[dependencies]
+pi-ext-sdk = { git = "https://github.com/yannelli/pi-rust-extensions", rev = "a56a57a1d2602a1af08861c754c00d8255d2041b" }
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+pi-ext-sdk = { git = "https://github.com/yannelli/pi-rust-extensions", rev = "a56a57a1d2602a1af08861c754c00d8255d2041b", features = ["test-util"] }
+tokio = { version = "1", features = ["macros", "rt"] }

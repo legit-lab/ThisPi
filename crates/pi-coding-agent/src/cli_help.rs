@@ -61,7 +61,7 @@ pub fn help_text_with_flags(flags: &[HelpFlag]) -> String {
         }
     }
     format!(
-        "{app} - AI coding assistant with read, bash, edit, write tools
+        "{product} - AI coding assistant with read, bash, edit, write tools
 
 Usage:
   {app} [options] [--] [@files...] [messages...]
@@ -177,10 +177,10 @@ Environment Variables:
   XIAOMI_TOKEN_PLAN_CN_API_KEY     - Xiaomi MiMo Token Plan API key (China region)
   XIAOMI_TOKEN_PLAN_AMS_API_KEY    - Xiaomi MiMo Token Plan API key (Amsterdam region)
   XIAOMI_TOKEN_PLAN_SGP_API_KEY    - Xiaomi MiMo Token Plan API key (Singapore region)
-  {agent_dir_env:<32} - Config directory (default: ~/{config_dir}/agent)
+  {agent_dir_env:<32} - Config directory (default: ~/{config_dir}/agent, overridden by --agent-dir)
   {session_dir_env:<32} - Session storage directory (overridden by --session-dir)
   PI_OFFLINE                       - Disable startup network operations when set to 1/true/yes
-  PI_EXTENSION_RUNTIME             - Extension engine: quickjs, node, or auto (overridden by --extension-runtime)
+  PI_EXTENSION_RUNTIME             - Extension engine: native, or quickjs/node/auto in Compatibility builds
   PI_NODE_PATH                     - Path of the node binary for the Node extension engine (default: node on PATH)
 
 Built-in Tool Names:
@@ -192,6 +192,7 @@ Built-in Tool Names:
   find       - Find files by glob pattern (read-only, off by default)
   ls         - List directory contents (read-only, off by default)",
         app = APP_NAME,
+        product = crate::resources::brand::app_title(),
         commands = commands_section(),
         options = options_section(),
         config_dir = CONFIG_DIR_NAME,
@@ -220,8 +221,10 @@ mod tests {
         ] {
             assert!(text.contains(example), "missing {example}");
         }
-        let agent_dir =
-            format!("  {:<32} - Config directory (default: ~/{CONFIG_DIR_NAME}/agent)", agent_dir_env_var());
+        let agent_dir = format!(
+            "  {:<32} - Config directory (default: ~/{CONFIG_DIR_NAME}/agent, overridden by --agent-dir)",
+            agent_dir_env_var()
+        );
         assert!(text.contains(&agent_dir));
         assert!(text.contains(&format!("~/{CONFIG_DIR_NAME}/agent/sessions/--path--/session.jsonl")));
         assert!(text.contains(&session_dir_env_var()));

@@ -47,6 +47,7 @@ pub mod selector;
 mod settings;
 mod share;
 mod shutdown;
+mod sidebar;
 mod startup;
 pub mod startup_ui;
 mod status;

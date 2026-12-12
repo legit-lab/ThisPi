@@ -62,7 +62,7 @@ fn insert(state: &mut StorageState, manager: SettingsManager) -> Value {
 
 /// Wake the JavaScript queue through callback `key` when a child session queues a write.
 fn watch(runner: &ExtensionRunner, manager: &SettingsManager, key: u64) {
-    let host = runner.host().clone();
+    let Ok(host) = runner.host().cloned() else { return };
     manager.sdk_watch(Arc::new(move || {
         let host = host.clone();
         if let Ok(handle) = tokio::runtime::Handle::try_current() {

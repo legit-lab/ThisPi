@@ -1,5 +1,4 @@
-//! Version check against the latest GitHub release of pi-rust, the source `pi update` installs
-//! from (upstream `utils/version-check.ts` asks pi.dev, which reports the TypeScript releases).
+//! Version checks against the configured ThisPi release channel.
 //! `PI_OFFLINE` disables every request; `PI_SKIP_VERSION_CHECK` disables only the startup check.
 
 use std::cmp::Ordering;
@@ -11,7 +10,6 @@ use tokio_util::sync::CancellationToken;
 use super::http::{FetchError, FetchRetryOptions, fetch_with_retry, pi_user_agent};
 use crate::update::GitHubRelease;
 
-pub const LATEST_VERSION_URL: &str = "https://api.github.com/repos/yannelli/pi-rust/releases/latest";
 const DEFAULT_TIMEOUT: Duration = Duration::from_millis(10_000);
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -43,7 +41,7 @@ pub fn is_newer_package_version(candidate: &str, current: &str) -> bool {
 
 #[derive(Clone, Debug)]
 pub struct VersionCheckOptions {
-    /// The GitHub "latest release" endpoint; `PI_GITHUB_API_URL` replaces api.github.com.
+    /// The GitHub latest release endpoint. An empty URL disables checks for local builds.
     pub url: String,
     pub timeout: Duration,
     /// Retry transient failures twice, as `pi update` does.
@@ -57,10 +55,9 @@ pub struct VersionCheckOptions {
 impl Default for VersionCheckOptions {
     fn default() -> Self {
         let api_url = crate::update::github_api_url();
-        let url = match api_url.as_str() {
-            crate::update::release::GITHUB_API_URL => LATEST_VERSION_URL.into(),
-            _ => format!("{api_url}/repos/{}/releases/latest", crate::update::GITHUB_REPO),
-        };
+        let url = crate::update::release::release_repository()
+            .map(|repo| format!("{api_url}/repos/{repo}/releases/latest"))
+            .unwrap_or_default();
         Self {
             url,
             timeout: DEFAULT_TIMEOUT,
@@ -77,7 +74,7 @@ pub async fn get_latest_pi_release(
     current_version: &str,
     options: &VersionCheckOptions,
 ) -> Result<Option<LatestPiRelease>, FetchError> {
-    if options.offline {
+    if options.offline || options.url.is_empty() {
         return Ok(None);
     }
     let retry = FetchRetryOptions {
@@ -150,7 +147,7 @@ mod tests {
     use super::*;
     use crate::platform::test_http::{TestReply, TestServer, client};
 
-    const PATH: &str = "/repos/yannelli/pi-rust/releases/latest";
+    const PATH: &str = "/repos/fixtures/ThisPi/releases/latest";
 
     fn options(server: &TestServer) -> VersionCheckOptions {
         VersionCheckOptions {

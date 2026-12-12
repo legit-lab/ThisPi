@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use pi_codemode::js::{js_trim, locale_compare, utf16_len};
-use pi_codemode::{ToolDeclaration, render_tool_sample, to_codemode_identifier};
+use pi_codemode::{CODEMODE_COMPATIBILITY, ToolDeclaration, render_tool_sample, to_codemode_identifier};
 use serde_json::json;
 
 use super::models::MODELS_DESCRIPTION;
@@ -55,16 +55,25 @@ const GLOBALS: [&str; 4] = [
     "- `ALL_TOOLS`, `await searchTools(query, { limit?, namespace? })`, `await describeTool(name)`, `await describeNamespace(name)`: find tools the `codemode` section does not list.",
 ];
 
-/// The code mode tool's description: the script environment and its globals, the same for every conversation.
+/// The code mode tool's description, the same for every conversation.
 pub fn codemode_description(models: bool) -> String {
-    let mut parts = vec![DESCRIPTION_INTRO.to_owned(), GLOBALS.join("\n")];
-    if models {
+    let mut parts = if CODEMODE_COMPATIBILITY {
+        vec![DESCRIPTION_INTRO.to_owned(), GLOBALS.join("\n")]
+    } else {
+        vec![
+            pi_codemode::CODEMODE_PLAN_DESCRIPTION.to_owned(),
+            "Completed calls are replayed from the durable journal after a restart.".to_owned(),
+        ]
+    };
+    if CODEMODE_COMPATIBILITY && models {
         parts.push(MODELS_DESCRIPTION.clone());
     }
-    parts.push(
+    let section = if CODEMODE_COMPATIBILITY {
         "The `codemode` section of the system prompt lists the tools scripts can call, by namespace, as far as space allows."
-            .to_owned(),
-    );
+    } else {
+        "The `codemode` prompt section lists the tools the plan can call."
+    };
+    parts.push(section.to_owned());
     parts.join("\n\n")
 }
 

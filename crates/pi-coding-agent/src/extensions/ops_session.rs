@@ -4,8 +4,8 @@
 
 use std::sync::Arc;
 
+use super::values::{HostError as JsError, HostValue};
 use pi_agent::{AgentToolResult, ToolReach};
-use pi_js::{HostValue, JsError};
 use serde_json::{Value, json};
 
 use super::convert::prompt_options_from_json;
@@ -393,6 +393,7 @@ pub(crate) fn sync(runner: &ExtensionRunner, op: &str, args: &Args) -> Result<Ho
             match group {
                 "ctx" => context(runner, &session, name, target)?,
                 "session" => read_session(&session, &args.str(1)?, args)?,
+                #[cfg(feature = "compatibility")]
                 "models" if name == "contextProvider" => {
                     // A withSession context can outlive its worker. Provider callbacks and the
                     // registered config belong to the worker of the replacement session.
@@ -438,7 +439,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use pi_js::HostValue;
+    use crate::extensions::values::HostValue;
     use serde_json::{Value, json};
 
     use super::{Args, read_manager};

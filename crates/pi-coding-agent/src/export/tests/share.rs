@@ -93,8 +93,9 @@ fn viewer_url_appends_the_gist_id() {
     let custom = Some("https://example.com/view/");
     assert_eq!(share_viewer_url_with(custom, pi_rust, "abc"), "https://example.com/view/#abc");
     assert_eq!(share_viewer_url_with(custom, pi_dev, "abc"), "https://example.com/view/#abc");
-    assert_eq!(share_viewer_url_with(None, pi_rust, "abc"), "https://pi-rust.com/session/#abc");
-    assert_eq!(share_viewer_url_with(Some(""), pi_rust, "abc"), "https://pi-rust.com/session/#abc");
+    assert_eq!(share_viewer_url_with(None, pi_rust, "abc"), "https://pi.dev/session/#abc");
+    assert_eq!(share_viewer_url_with(Some(""), pi_rust, "abc"), "https://pi.dev/session/#abc");
+    assert_eq!(share_viewer_url_with(Some("file:///tmp/x"), pi_rust, "abc"), "https://pi.dev/session/#abc");
     assert_eq!(share_viewer_url_with(None, pi_dev, "abc"), "https://pi.dev/session/#abc");
     assert_eq!(SessionShareViewer::default(), pi_dev);
 }

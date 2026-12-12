@@ -3,6 +3,7 @@
 use std::sync::{Arc, Mutex};
 
 use pi_agent::{AgentToolResult, ToolUpdateCallback};
+#[cfg(feature = "compatibility")]
 use pi_ai::{Cost, Usage};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -113,6 +114,7 @@ impl CallLog {
 }
 
 /// Usage from a model result, filling fields the service did not report with zero.
+#[cfg(feature = "compatibility")]
 pub(crate) fn usage_from_value(value: &Value) -> Option<Usage> {
     let object = value.as_object()?;
     let count = |key: &str| object.get(key).and_then(Value::as_f64).unwrap_or(0.0) as u64;
@@ -125,6 +127,7 @@ pub(crate) fn usage_from_value(value: &Value) -> Option<Usage> {
         cache_write: count("cacheWrite"),
         cache_write_1h: object.get("cacheWrite1h").and_then(Value::as_f64).map(|count| count as u64),
         reasoning: object.get("reasoning").and_then(Value::as_f64).map(|count| count as u64),
+        image_output: object.get("imageOutput").and_then(Value::as_f64).map(|count| count as u64),
         total_tokens: count("totalTokens"),
         cost: Cost {
             input: price("input"),

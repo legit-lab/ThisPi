@@ -1,6 +1,6 @@
 [package]
 name = "pi-coding-agent"
-description = "Interactive coding agent CLI for the pi agent harness"
+description = "ThisPi interactive coding agent CLI"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -16,6 +16,10 @@ path = "src/main.rs"
 [[test]]
 name = "integration"
 path = "tests/main.rs"
+required-features = ["compatibility"]
+
+[[test]]
+name = "native_profile"
 
 # These change process-wide state (the ACP host, keybindings, the panic hook, the offline mark),
 # so each keeps a process of its own under `cargo test`.
@@ -37,16 +41,21 @@ name = "experimental_radius"
 [[test]]
 name = "interactive_keybindings"
 
+[features]
+default = ["compatibility"]
+compatibility = ["dep:pi-js", "pi-chord/js", "pi-codemode/compatibility", "pi-durable/compatibility"]
+native = []
+
 [dependencies]
 anyhow.workspace = true
 async-trait.workspace = true
 futures.workspace = true
 pi-agent.workspace = true
 pi-ai.workspace = true
-pi-chord = { path = "../pi-chord", features = ["js"] }
-pi-codemode = { path = "../pi-codemode" }
-pi-durable = { path = "../pi-durable" }
-pi-js = { path = "../pi-js" }
+pi-chord = { path = "../pi-chord" }
+pi-codemode = { path = "../pi-codemode", default-features = false }
+pi-durable = { path = "../pi-durable", default-features = false }
+pi-js = { path = "../pi-js", optional = true }
 pi-mcp = { path = "../pi-mcp" }
 pi-protocol = { path = "../pi-protocol" }
 pi-server = { path = "../pi-server" }

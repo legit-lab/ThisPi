@@ -102,10 +102,13 @@ pub async fn run_config_command(
     selector: Option<&ConfigSelectorFn>,
 ) -> Option<i32> {
     let (command, rest) = args.split_first()?;
-    if command != "config" && command != "extensions" {
+    if !matches!(command.as_str(), "config" | "extensions" | "plugin") {
         return None;
     }
     let io = Io { out: options.stdout.clone(), err: options.stderr.clone(), style: Style { enabled: options.color } };
+    if command == "plugin" {
+        return Some(super::plugin_cli::run(rest, options, &io).await);
+    }
     if command == "extensions" {
         if rest.iter().any(|arg| arg == "--help" || arg == "-h") {
             io.line(extensions_help());
@@ -134,7 +137,12 @@ pub async fn run_config_command(
     Some(run(rest, options, selector, &io).await)
 }
 
-async fn run(rest: &[String], options: &PackageCommandOptions, selector: Option<&ConfigSelectorFn>, io: &Io) -> i32 {
+pub(super) async fn run(
+    rest: &[String],
+    options: &PackageCommandOptions,
+    selector: Option<&ConfigSelectorFn>,
+    io: &Io,
+) -> i32 {
     if rest.iter().any(|arg| arg == "-h" || arg == "--help") {
         io.line(&config_help());
         return 0;

@@ -7,6 +7,8 @@ mod html;
 pub mod json;
 mod jsonl;
 mod markdown;
+#[cfg(not(feature = "compatibility"))]
+mod native_html;
 pub mod pi_rust_share;
 pub mod session_file;
 pub mod share;

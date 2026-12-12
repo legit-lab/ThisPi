@@ -291,9 +291,8 @@ pub fn bug_report_archive_file_name(id: &str) -> String {
 /// Keeps the percent-encoded issue URL under GitHub's URL length limit (414 above it).
 const ISSUE_DESCRIPTION_MAX_BYTES: usize = 1500;
 
-/// The new-issue form of the pi-rust repository, prefilled with the description, report ID,
-/// version, platform, and model. The other report files stay in the zip archive.
-pub fn bug_report_issue_url(bundle: &BugReportBundle, archive_name: &str) -> String {
+/// The configured ThisPi issue form, prefilled with report metadata.
+pub fn bug_report_issue_url(bundle: &BugReportBundle, archive_name: &str, repo: &str) -> Option<String> {
     let text = |pointer: &str| bundle.metadata.pointer(pointer).and_then(Value::as_str).unwrap_or_default();
     let hint = text("/hint");
     let end = hint
@@ -316,8 +315,7 @@ pub fn bug_report_issue_url(bundle: &BugReportBundle, archive_name: &str) -> Str
         platform = text("/environment/platform"),
         arch = text("/environment/arch"),
     );
-    let mut url = url::Url::parse(&format!("https://github.com/{}/issues/new", crate::update::release::GITHUB_REPO))
-        .expect("valid issue URL");
+    let mut url = url::Url::parse(&format!("https://github.com/{repo}/issues/new")).ok()?;
     {
         let mut query = url.query_pairs_mut();
         if let Some(title) = hint.lines().next().filter(|line| !line.trim().is_empty()) {
@@ -325,7 +323,7 @@ pub fn bug_report_issue_url(bundle: &BugReportBundle, archive_name: &str) -> Str
         }
         query.append_pair("body", &body);
     }
-    url.into()
+    Some(url.into())
 }
 
 /// The `pi.bug-report` custom entry recorded in the session after delivery.

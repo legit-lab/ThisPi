@@ -1,17 +1,25 @@
 //! The upstream `SettingsManager` setters of an SDK manager: each changes the raw layer, marks the
 //! field (and nested key) as modified, and saves, as `settings-manager.ts` does.
 
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(feature = "compatibility")]
+use serde_json::json;
 
+#[cfg(feature = "compatibility")]
 use super::accessors_ui::uuid_v4;
-use super::deferred::{UNTRUSTED, apply_overrides, mark, save, sdk};
+use super::deferred::mark;
+#[cfg(feature = "compatibility")]
+use super::deferred::{UNTRUSTED, apply_overrides, save, sdk};
+#[cfg(feature = "compatibility")]
 use super::js::{as_number, js_string, nullish, number, object, read, spread, to_number, truthy, undefined};
 use super::manager::State;
 use super::sdk_alias::replaced;
+#[cfg(feature = "compatibility")]
 use super::sdk_reads::array_copy;
 use super::storage::SettingsScope;
 
 /// `setX(value)`: `globalSettings[field] = value`.
+#[cfg(feature = "compatibility")]
 const FIELDS: &[(&str, &str)] = &[
     ("setLastChangelogVersion", "lastChangelogVersion"),
     ("setDefaultProvider", "defaultProvider"),
@@ -49,6 +57,7 @@ const FIELDS: &[(&str, &str)] = &[
 ];
 
 /// `setX(value)`: `globalSettings[field] ||= {}`, then `globalSettings[field][key] = value`.
+#[cfg(feature = "compatibility")]
 const NESTED: &[(&str, &str, &str)] = &[
     ("setCompactionEnabled", "compaction", "enabled"),
     ("setRetryEnabled", "retry", "enabled"),
@@ -60,6 +69,7 @@ const NESTED: &[(&str, &str, &str)] = &[
 ];
 
 /// `setProjectX(value)`: upstream `updateProjectSettings(field, ...)`.
+#[cfg(feature = "compatibility")]
 const PROJECT: &[(&str, &str)] = &[
     ("setProjectPackages", "packages"),
     ("setProjectExtensionPaths", "extensions"),
@@ -81,6 +91,7 @@ pub(super) fn set_model_and_provider(state: &mut State, provider: Value, model_i
 
 /// `globalSettings[field][key] = value`, creating the object when the field is falsy (or, with
 /// `nullish_only`, when it is `null` or `undefined`, as `??=` does).
+#[cfg(feature = "compatibility")]
 fn set_nested(state: &mut State, field: &str, key: &str, value: Value, nullish_only: bool) {
     let current = state.global.get(field);
     let missing = if nullish_only { nullish(current) } else { !truthy(current) };
@@ -96,11 +107,13 @@ fn set_nested(state: &mut State, field: &str, key: &str, value: Value, nullish_o
 }
 
 /// `Math.max(low, Math.min(high, Math.floor(value)))`, `NaN` included.
+#[cfg(feature = "compatibility")]
 fn clamp(value: Option<&Value>, low: f64, high: f64) -> Value {
     let floor = to_number(value).floor();
     number(if floor.is_nan() { floor } else { floor.clamp(low, high) })
 }
 
+#[cfg(feature = "compatibility")]
 fn generated(state: &mut State, field: &str) {
     if !truthy(state.global.get(field)) {
         set(state, field, Value::from(uuid_v4()));
@@ -108,6 +121,7 @@ fn generated(state: &mut State, field: &str) {
 }
 
 /// A setter (or another member that writes) by name; `None` when `name` is not one.
+#[cfg(feature = "compatibility")]
 pub(super) fn setter(state: &mut State, name: &str, args: &[Value]) -> Result<Option<Value>, String> {
     let arg = |index: usize| args.get(index);
     let value = |index: usize| read(arg(index));

@@ -116,6 +116,7 @@ fn custom_chars(custom: &pi_ai::CustomMessage) -> usize {
             None => 0,
         },
         "bashExecution" => BashExecutionMessage::from_message(&Message::Custom(custom.clone()))
+            .filter(|bash| bash.exclude_from_context != Some(true))
             .map_or(0, |bash| js_len(&bash.command) + js_len(&bash.output)),
         "branchSummary" | "compactionSummary" => custom.str_field("summary").map_or(0, js_len),
         _ => 0,

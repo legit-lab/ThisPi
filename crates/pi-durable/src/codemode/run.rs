@@ -9,8 +9,8 @@ use futures::stream::FuturesUnordered;
 use pi_chord::{AbortSignal, Context};
 use pi_codemode::output::DEFAULT_MAX_OUTPUT_TOKENS;
 use pi_codemode::{
-    CodemodeDeclaredGlobal, CodemodeDeclaredTool, CodemodeErrorKind, CodemodeResult, CodemodeRunOptions, Timeout,
-    parse_codemode_source, to_codemode_identifier,
+    CODEMODE_COMPATIBILITY, CodemodeDeclaredGlobal, CodemodeDeclaredTool, CodemodeErrorKind, CodemodeResult,
+    CodemodeRunOptions, Timeout, parse_codemode_source, to_codemode_identifier,
 };
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use tokio_util::sync::CancellationToken;
@@ -93,12 +93,15 @@ pub(super) async fn execute(
             hidden: internal(tool),
         })
         .collect();
-    let models = options.models.iter().flat_map(|_| CATALOG_GLOBALS.iter().chain(&MODEL_CALL_GLOBALS));
     let spread = |name: &&str| DeclaredGlobal { name: (*name).to_owned(), spread: true };
-    let mut globals: Vec<DeclaredGlobal> = DISCOVERY_GLOBALS.iter().chain(models).map(spread).collect();
-    globals.extend(
-        options.globals.iter().map(|global| DeclaredGlobal { name: global.name.clone(), spread: global.spread }),
-    );
+    let mut globals: Vec<DeclaredGlobal> = DISCOVERY_GLOBALS.iter().map(spread).collect();
+    if CODEMODE_COMPATIBILITY {
+        globals
+            .extend(options.models.iter().flat_map(|_| CATALOG_GLOBALS.iter().chain(&MODEL_CALL_GLOBALS)).map(spread));
+        globals.extend(
+            options.globals.iter().map(|global| DeclaredGlobal { name: global.name.clone(), spread: global.spread }),
+        );
+    }
     let mut namespaces: Vec<DeclaredNamespace> = Vec::new();
     for tool in agent.callable.iter().filter(|tool| !internal(tool)) {
         let Some(namespace) = namespace_of(tool.name(), &options.namespaces) else { continue };

@@ -292,6 +292,17 @@ pub fn format_project_trust_prompt(cwd: &Path) -> String {
     )
 }
 
+/// A project with no startup decision can only load new protected resources based on
+/// saved trust or the explicit `always` policy. A reload has no trust prompt.
+pub(crate) fn resolve_deferred_project_trust(
+    cwd: &Path,
+    agent_dir: &Path,
+    settings: &crate::settings::SettingsManager,
+) -> anyhow::Result<bool> {
+    let allow_by_default = DefaultProjectTrust::parse(settings.default_project_trust()) == DefaultProjectTrust::Always;
+    Ok(ProjectTrustStore::new(agent_dir).get(cwd)?.unwrap_or(allow_by_default))
+}
+
 /// The command-line override, then trust is not needed, then an extension decision, then
 /// the closest saved decision, then `defaultProjectTrust`; `ask` prompts only with a UI.
 pub fn resolve_project_trust(
@@ -303,6 +314,16 @@ pub fn resolve_project_trust(
     }
     if !has_trust_requiring_project_resources(request.cwd, request.home) {
         return Ok(ProjectTrustResolution::Decided(true));
+    }
+    resolve_required_project_trust(store, request)
+}
+
+pub(crate) fn resolve_required_project_trust(
+    store: &ProjectTrustStore,
+    request: &ProjectTrustRequest<'_>,
+) -> anyhow::Result<ProjectTrustResolution> {
+    if let Some(trusted) = request.trust_override {
+        return Ok(ProjectTrustResolution::Decided(trusted));
     }
     if let Some(decision) = request.extension_decision {
         if decision.remember {

@@ -198,6 +198,9 @@ pub fn retry_delay_ms(base_delay_ms: u64, max_agent_delay_ms: Option<u64>, retry
 }
 
 const NON_RETRYABLE_PATTERNS: &[&str] = &[
+    "reached (?:your monthly|today's) .*?(?:allowance|limit)",
+    "monthly google ai ultra allowance reached",
+    "is not available on the google ai ultra plan",
     "gousagelimiterror",
     "freeusagelimiterror",
     "monthly usage limit reached",
@@ -223,6 +226,7 @@ const RETRYABLE_PATTERNS: &[&str] = &[
     "admission ceiling",
     "rate.?limit",
     "too many requests",
+    "^throttling error:",
     // OpenAI 429 `slow_down` (Codex) and Alibaba Qwen throttling.
     "rate increased too quickly",
     // Status codes must not be part of a longer word or number, e.g. a request id or byte count.

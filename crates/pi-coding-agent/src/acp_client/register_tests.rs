@@ -31,6 +31,7 @@ async fn enabled_agents_become_providers_with_advertised_models() {
     std::fs::write(host::state_path(dir.path()), state.to_string()).unwrap();
     let settings = SettingsManager::in_memory(json!({"acpAgents": [
         {"id": "kiro", "name": "Kiro", "command": "kiro-cli", "args": ["acp"]},
+        {"id": "amp-acp", "name": "Amp", "command": "npx", "args": ["-y", "amp-acp"], "source": "builtin"},
         {"id": "off", "name": "Off", "command": "off", "enabled": false}]}));
     let runtime = runtime(dir.path()).await;
     register::sync(&runtime, &settings, dir.path());
@@ -41,6 +42,8 @@ async fn enabled_agents_become_providers_with_advertised_models() {
     assert!(runtime.available_models().iter().any(|model| model.provider == "kiro-acp"));
     assert!(runtime.get_model("off-acp", acp::DEFAULT_MODEL).is_none());
     assert_eq!(acp::agent("kiro-acp").unwrap().args, ["acp"]);
+    assert_eq!(runtime.get_model("amp-acp", acp::DEFAULT_MODEL).is_some(), cfg!(feature = "compatibility"));
+    assert_eq!(acp::agent("amp-acp").is_some(), cfg!(feature = "compatibility"));
 
     let installed = host::install(dir.path(), &runtime);
     let choice = Choice { id: "claude-y".into(), name: "Claude Y".into(), description: None };

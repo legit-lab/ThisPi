@@ -21,7 +21,7 @@ pub async fn install(agent: &RegistryAgent, agent_dir: &Path) -> Result<AcpAgent
     install_with(&pi_ai::http::shared_client(), agent, agent_dir, path.as_deref(), home.as_deref()).await
 }
 
-/// Uses a binary for this platform first, then `npx`, then `uvx`. `path` is the PATH to search
+/// Uses a binary first, then `npx` in Compatibility, then `uvx`. `path` is the PATH to search
 /// for a built-in program such as `kiro-cli`, then its install folders under `home`.
 pub(crate) async fn install_with(
     client: &reqwest::Client,
@@ -52,7 +52,7 @@ pub(crate) async fn install_with(
         entry.args = target.args.clone();
         entry.env = target.env.clone();
         entry.install_dir = Some(dir.display().to_string());
-    } else if let Some(npx) = &distribution.npx {
+    } else if let Some(npx) = distribution.npx_for_build() {
         entry.command = "npx".into();
         entry.args = ["-y".to_string(), npx.package.clone()].into_iter().chain(npx.args.iter().cloned()).collect();
         entry.env = npx.env.clone();
@@ -70,6 +70,8 @@ pub(crate) async fn install_with(
         };
         entry.args = local.args.clone();
         entry.login_command = (!local.login.is_empty()).then(|| local.login.clone());
+    } else if distribution.npx.is_some() {
+        return Err(format!("{} requires the Compatibility build for its npx distribution", agent.name));
     } else {
         let platform = platform_key().unwrap_or("this platform");
         return Err(format!("{} has no distribution for {platform}", agent.name));
@@ -259,7 +261,7 @@ pub(crate) fn find_in_install_dirs(local: &super::registry::LocalCommand, home: 
 pub fn needs_program(agent: &RegistryAgent, path: Option<&OsStr>) -> bool {
     let distribution = &agent.distribution;
     let packaged = platform_key().is_some_and(|key| distribution.binary.contains_key(key))
-        || distribution.npx.is_some()
+        || distribution.npx_for_build().is_some()
         || distribution.uvx.is_some();
     let Some(local) = agent.local.as_ref().filter(|_| !packaged) else { return false };
     let home = pi_mcp::runtime::transport::home_dir();

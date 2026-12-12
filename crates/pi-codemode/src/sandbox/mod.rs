@@ -1,14 +1,16 @@
-//! Runs JavaScript in an embedded QuickJS VM on its own thread. Scripts see `tools.<name>(args)`,
-//! `ALL_TOOLS`, `text`, `image`, `exit`, `console.*`, `store`/`load`, and the configured globals;
-//! nothing else (no timers, network, file system, or modules).
+//! Runs bounded JSON plans in Native or JavaScript in a QuickJS VM in Compatibility.
 
+#[cfg(feature = "compatibility")]
 mod execution;
+#[cfg(not(feature = "compatibility"))]
+mod native;
 mod types;
+#[cfg(feature = "compatibility")]
 mod worker;
 
 use std::collections::HashSet;
 use std::fmt;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use futures::future::BoxFuture;
@@ -18,7 +20,9 @@ use tokio_util::sync::CancellationToken;
 
 pub use types::*;
 
-use crate::identifier::{is_identifier, to_codemode_identifier};
+use crate::identifier::is_identifier;
+#[cfg(feature = "compatibility")]
+use crate::identifier::to_codemode_identifier;
 
 /// Default deadline of one execution.
 pub const DEFAULT_TIMEOUT_MS: u64 = 300_000;
@@ -104,7 +108,9 @@ pub struct CodemodeSandbox {
     tools: Vec<SandboxFunction>,
     globals: Vec<SandboxFunction>,
     timeout: Timeout,
+    #[cfg(feature = "compatibility")]
     memory_limit_bytes: Option<usize>,
+    #[cfg(feature = "compatibility")]
     acquire_worker: Option<AcquireWorker>,
     closed: CancellationToken,
 }
@@ -115,7 +121,9 @@ impl CodemodeSandbox {
             tools: Vec::new(),
             globals: Vec::new(),
             timeout: options.timeout,
+            #[cfg(feature = "compatibility")]
             memory_limit_bytes: options.memory_limit_bytes,
+            #[cfg(feature = "compatibility")]
             acquire_worker: options.acquire_worker,
             closed: CancellationToken::new(),
         };
@@ -152,6 +160,7 @@ impl CodemodeSandbox {
 
     /// `code` is an async function body: `return` and top-level `await` work. Script failures come
     /// back as a result with an error; only a closed sandbox fails the call.
+    #[cfg(feature = "compatibility")]
     pub async fn execute(&self, code: &str, options: ExecuteOptions) -> Result<CodemodeResult, SandboxError> {
         if self.closed.is_cancelled() {
             return Err(SandboxError("Sandbox is closed".into()));
@@ -188,7 +197,19 @@ impl CodemodeSandbox {
         .await)
     }
 
-    /// Run `code` deterministically, with the caller answering its calls: the same script, start time,
+    /// Execute a JSON plan against the registered tools and discovery functions.
+    #[cfg(not(feature = "compatibility"))]
+    pub async fn execute(&self, code: &str, options: ExecuteOptions) -> Result<CodemodeResult, SandboxError> {
+        if self.closed.is_cancelled() {
+            return Err(SandboxError("Sandbox is closed".into()));
+        }
+        let plan = crate::plan::Plan::parse(code).map_err(|error| SandboxError(error.0))?;
+        let timeout = options.timeout.unwrap_or(self.timeout);
+        Ok(native::execute(plan, &self.tools, &self.globals, timeout, options.cancel, &self.closed).await)
+    }
+
+    /// Run a native plan or compatibility script deterministically, with the caller answering its calls.
+    /// In Compatibility, the same script, start time,
     /// seed, tools, globals, and store, answered with the same results in the same `seq` order, makes
     /// the same calls with the same arguments and produces the same output, on any VM with the same
     /// fingerprint. A host can therefore replay it after a restart. The VM runs in UTC, its clock reads
@@ -210,45 +231,56 @@ impl CodemodeSandbox {
         if names.len() != options.tools.len() {
             return Err(SandboxError("Tool names must be unique".into()));
         }
-        let script_names: HashSet<String> = options
-            .tools
-            .iter()
-            .map(|tool| tool.js_name.clone().unwrap_or_else(|| to_codemode_identifier(&tool.name)))
-            .collect();
-        if script_names.len() != options.tools.len() {
-            return Err(SandboxError("Tool script names must be unique".into()));
+        #[cfg(feature = "compatibility")]
+        {
+            let script_names: HashSet<String> = options
+                .tools
+                .iter()
+                .map(|tool| tool.js_name.clone().unwrap_or_else(|| to_codemode_identifier(&tool.name)))
+                .collect();
+            if script_names.len() != options.tools.len() {
+                return Err(SandboxError("Tool script names must be unique".into()));
+            }
         }
         check_globals(options.globals.iter().map(|global| global.name.as_str()))?;
         let runtime = tokio::runtime::Handle::try_current()
             .map_err(|_| SandboxError("start() needs a running Tokio runtime".into()))?;
 
-        let (tools_json, globals_json) = execution::declarations_json(&options.tools, &options.globals);
         let (sender, deliveries) = unbounded_channel();
-        let state = Arc::new(Mutex::new(execution::RunState::default()));
-        let params = execution::ExecutionParams {
-            code: code.into(),
-            tools: Vec::new(),
-            globals: Vec::new(),
-            tools_json,
-            globals_json,
-            timeout: options.timeout,
-            cancel: options.cancel,
-            closed: self.closed.clone(),
-            memory_limit: self.memory_limit_bytes,
-            acquire_worker: self.acquire_worker.clone(),
-            store: options.store,
-            control: Some(execution::Control {
-                mode: worker::Deterministic { started_at: options.started_at, seed: options.seed },
-                callbacks: execution::ControlCallbacks {
-                    on_started: options.on_started,
-                    on_call: options.on_call,
-                    on_idle: options.on_idle,
-                    state: state.clone(),
-                },
-                deliveries,
-            }),
+        let state = Arc::new(Mutex::new(RunState::default()));
+        #[cfg(feature = "compatibility")]
+        let task = {
+            let (tools_json, globals_json) = execution::declarations_json(&options.tools, &options.globals);
+            runtime.spawn(execution::run(execution::ExecutionParams {
+                code: code.into(),
+                tools: Vec::new(),
+                globals: Vec::new(),
+                tools_json,
+                globals_json,
+                timeout: options.timeout,
+                cancel: options.cancel,
+                closed: self.closed.clone(),
+                memory_limit: self.memory_limit_bytes,
+                acquire_worker: self.acquire_worker.clone(),
+                store: options.store,
+                control: Some(execution::Control {
+                    mode: worker::Deterministic { started_at: options.started_at, seed: options.seed },
+                    callbacks: execution::ControlCallbacks {
+                        on_started: options.on_started,
+                        on_call: options.on_call,
+                        on_idle: options.on_idle,
+                        state: state.clone(),
+                    },
+                    deliveries,
+                }),
+            }))
         };
-        let task = AbortOnDrop(runtime.spawn(execution::run(params)));
+        #[cfg(not(feature = "compatibility"))]
+        let task = {
+            let plan = crate::plan::Plan::parse(code).map_err(|error| SandboxError(error.0))?;
+            runtime.spawn(native::start(plan, options, self.closed.clone(), state.clone(), deliveries))
+        };
+        let task = AbortOnDrop(task);
         let result: BoxFuture<'static, CodemodeResult> = Box::pin(async move {
             let mut task = task;
             (&mut task.0).await.unwrap_or_else(|error| CodemodeResult {
@@ -306,32 +338,58 @@ impl fmt::Debug for CodemodeRun {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct RunState {
+    pub finished: bool,
+    pub delivered: HashSet<u64>,
+    pub waiting: HashSet<u64>,
+}
+
+pub(crate) type SharedRunState = Arc<Mutex<RunState>>;
+
+pub(crate) fn lock_state(state: &SharedRunState) -> MutexGuard<'_, RunState> {
+    state.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub(crate) struct Delivery {
+    pub seq: u64,
+    #[cfg(feature = "compatibility")]
+    pub now: f64,
+    pub id: u64,
+    pub outcome: CodemodeOutcome,
+}
+
 /// Answers the calls of a [`CodemodeSandbox::start`] run.
 #[derive(Clone)]
 pub struct RunDeliverer {
-    state: execution::SharedRunState,
-    sender: UnboundedSender<execution::Delivery>,
+    state: SharedRunState,
+    sender: UnboundedSender<Delivery>,
 }
 
 impl RunDeliverer {
     /// Whether the run has its outcome: the script ended, timed out, or failed, or the run was aborted. Set
     /// before [`CodemodeRun::result`] resolves; calls can no longer be answered.
     pub fn finished(&self) -> bool {
-        execution::lock_state(&self.state).finished
+        lock_state(&self.state).finished
     }
 
     /// Answer call `id` as result number `seq`. Results are numbered 1, 2, ... without gaps, and the VM
     /// applies them strictly in that order, whatever order they arrive in: after a gap it waits for the
     /// missing number. While it processes this one, its clock reads `now` (ms since the epoch), or the
-    /// previous value if `now` is earlier. Fails for a call that is not waiting for an answer, a `seq`
+    /// previous value if `now` is earlier. Native plans only have one call in flight, so `seq` must equal `id`.
+    /// Fails for a call that is not waiting for an answer, a `seq`
     /// used before, or a `now` that is not finite. Does nothing once the run has ended.
     pub fn deliver(&self, seq: u64, now: f64, id: u64, outcome: CodemodeOutcome) -> Result<(), SandboxError> {
-        let mut state = execution::lock_state(&self.state);
+        let mut state = lock_state(&self.state);
         if state.finished {
             return Ok(());
         }
         if !now.is_finite() {
             return Err(SandboxError(format!("The clock value of result {seq} is not a finite number")));
+        }
+        #[cfg(not(feature = "compatibility"))]
+        if seq != id {
+            return Err(SandboxError(format!("Native plan results must use the call id as the sequence ({id})")));
         }
         if seq < 1 || state.delivered.contains(&seq) {
             return Err(SandboxError(format!("Result number {seq} is not a positive integer used once")));
@@ -340,7 +398,19 @@ impl RunDeliverer {
             return Err(SandboxError(format!("Call {id} is not waiting for a result")));
         }
         state.delivered.insert(seq);
-        let _ = self.sender.send(execution::Delivery { seq, now, id, outcome });
+        if self
+            .sender
+            .send(Delivery {
+                seq,
+                #[cfg(feature = "compatibility")]
+                now,
+                id,
+                outcome,
+            })
+            .is_err()
+        {
+            state.finished = true;
+        }
         Ok(())
     }
 }

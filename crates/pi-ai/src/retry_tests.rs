@@ -136,6 +136,8 @@ fn classifies_retryable_assistant_errors() {
         "Claude Code's stream from Anthropic was cut short after the reply had begun",
         r#"{"type":"error","error":{"type":"api_error","message":"Connection closed."}}"#,
         "Your request rate increased too quickly",
+        "Throttling error: Too many tokens, please wait before trying again.",
+        "Throttling error: Too many requests, please wait before trying again.",
         "Request rate increased too quickly. To ensure system stability, please adjust your client logic to scale requests more smoothly over time.",
     ] {
         assert!(is_retryable_assistant_error(&error_message(text)), "{text}");
@@ -144,6 +146,7 @@ fn classifies_retryable_assistant_errors() {
         "429 quota exceeded",
         r#"OpenAI API error (429): {"code":"subscription_sharing_usage_limit_exceeded"}"#,
         "invalid api key",
+        "Validation error: unexpected Throttling error: prefix",
         // Status codes inside ids or longer numbers are not status codes.
         r#"401 {"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"},"request_id":"req_011CU503xyz"}"#,
         "400 image exceeds 5 MB maximum: 5316784 bytes > 5242880 bytes",

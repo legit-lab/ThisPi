@@ -1,9 +1,13 @@
 //! JSON Schema checks with TypeBox's keyword order and error messages (`en_US` locale).
 
+use std::collections::HashSet;
+use std::sync::Arc;
+
 use regex::Regex;
 use serde_json::{Map, Value};
 
 use super::formats::test_format;
+use super::resolver::{Resolver, address};
 
 /// TypeBox stops collecting errors at this many per context.
 const MAX_ERRORS: usize = 8;
@@ -30,11 +34,92 @@ pub struct Checker<'a> {
     reject_unresolved: bool,
     /// Stop at the first error: only whether the value passes counts.
     first_error_only: bool,
+    resolver: Option<Arc<Resolver<'a>>>,
+    scope: Vec<usize>,
+}
+
+/// Indexes into the current instance's array or object iteration order.
+#[derive(Default)]
+pub(crate) struct Evaluated {
+    indexes: Option<HashSet<usize>>,
+    all: bool,
+}
+
+impl Evaluated {
+    fn tracking() -> Self {
+        Self { indexes: Some(HashSet::new()), all: false }
+    }
+
+    pub(crate) fn has(&self, index: usize) -> bool {
+        self.all || self.indexes.as_ref().is_some_and(|indexes| indexes.contains(&index))
+    }
+
+    fn mark(&mut self, index: usize) {
+        if let Some(indexes) = &mut self.indexes {
+            indexes.insert(index);
+        }
+    }
+
+    fn merge(&mut self, other: Self) {
+        if let Some(indexes) = &mut self.indexes {
+            self.all |= other.all;
+            indexes.extend(other.indexes.into_iter().flatten());
+        }
+    }
+
+    fn fresh(&self) -> Self {
+        if self.indexes.is_some() { Self::tracking() } else { Self::default() }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Evaluation {
+    Full,
+    BeforeUnevaluated,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Reference {
+    Static,
+    Dynamic,
 }
 
 /// Numbers as JavaScript prints them: integers without a fraction.
 pub fn js_number(value: f64) -> String {
     if value.fract() == 0.0 && value.abs() < 1e21 { format!("{}", value as i64) } else { value.to_string() }
+}
+
+/// Exact decimal fallback for a quotient that rounded away from an integer.
+pub(crate) fn is_multiple(value: f64, divisor: f64) -> bool {
+    let quotient = value / divisor;
+    if quotient.fract() == 0.0 {
+        return true;
+    }
+    if !quotient.is_finite() {
+        return value % divisor == 0.0;
+    }
+    fn decimal(value: f64) -> Option<(u128, i32)> {
+        let text = format!("{:e}", value.abs());
+        let (mantissa, exponent) = text.split_once('e')?;
+        let fraction = mantissa.split_once('.').map_or(0, |(_, digits)| digits.len() as i32);
+        let coefficient = mantissa.replace('.', "").parse().ok()?;
+        Some((coefficient, exponent.parse::<i32>().ok()? - fraction))
+    }
+    let Some(((value, value_scale), (divisor, divisor_scale))) = decimal(value).zip(decimal(divisor)) else {
+        return false;
+    };
+    if value_scale >= divisor_scale {
+        let mut remainder = value % divisor;
+        for _ in divisor_scale..value_scale {
+            remainder = (remainder * 10) % divisor;
+        }
+        remainder == 0
+    } else {
+        10_u128
+            .checked_pow((divisor_scale - value_scale) as u32)
+            .and_then(|scale| divisor.checked_mul(scale))
+            .is_some_and(|divisor| value % divisor == 0)
+    }
 }
 
 fn schema_types(schema: &Map<String, Value>) -> Option<Vec<&str>> {
@@ -107,18 +192,33 @@ fn regex(pattern: &str) -> Option<Regex> {
 
 impl<'a> Checker<'a> {
     pub fn new(root: &'a Value) -> Self {
-        Self { root, errors: Vec::new(), following: Vec::new(), reject_unresolved: false, first_error_only: false }
+        Self {
+            root,
+            errors: Vec::new(),
+            following: Vec::new(),
+            reject_unresolved: false,
+            first_error_only: false,
+            resolver: None,
+            scope: Vec::new(),
+        }
     }
 
     /// A checker on which a `$ref` that names nothing rejects the values at its place.
     pub fn rejecting_unresolved_refs(mut self) -> Self {
         self.reject_unresolved = true;
+        self.resolver = Some(Arc::new(Resolver::new(self.root)));
         self
     }
 
     /// A checker without errors that knows the `$ref` targets this one is in.
-    fn nested(&self) -> Self {
-        Self { errors: Vec::new(), following: self.following.clone(), ..*self }
+    pub(crate) fn nested(&self) -> Self {
+        Self {
+            errors: Vec::new(),
+            following: self.following.clone(),
+            resolver: self.resolver.clone(),
+            scope: self.scope.clone(),
+            ..*self
+        }
     }
 
     /// Whether `value` matches `schema`, without keeping errors.
@@ -135,7 +235,14 @@ impl<'a> Checker<'a> {
 
     /// Resolve a local `$ref` (`#`, `#/$defs/x`, `#/definitions/x`) against the root schema, or a
     /// subschema whose `$id` is the reference.
-    pub(crate) fn resolve(&self, reference: &str) -> Option<&'a Value> {
+    pub(crate) fn resolve(&self, node: &Value, reference: &str, kind: Reference) -> Option<&'a Value> {
+        if let Some(resolver) = &self.resolver {
+            let scope = match kind {
+                Reference::Static => &[][..],
+                Reference::Dynamic => &self.scope,
+            };
+            return resolver.resolve(node, reference, scope);
+        }
         let Some(pointer) = reference.strip_prefix('#') else { return find_id(self.root, reference) };
         if pointer.is_empty() {
             return Some(self.root);
@@ -154,14 +261,43 @@ impl<'a> Checker<'a> {
 
     /// Check `value` against `schema`, collecting errors; every keyword runs, like TypeBox.
     pub fn check(&mut self, value: &Value, schema: &Value, path: &str) -> bool {
+        self.evaluate(value, schema, path, &mut Evaluated::default(), Evaluation::Full)
+    }
+
+    pub(crate) fn evaluated(&self, value: &Value, schema: &Value) -> Option<Evaluated> {
+        let mut annotations = Evaluated::tracking();
+        self.nested()
+            .evaluate(value, schema, "", &mut annotations, Evaluation::BeforeUnevaluated)
+            .then_some(annotations)
+    }
+
+    fn evaluate(
+        &mut self,
+        value: &Value,
+        node: &Value,
+        path: &str,
+        output: &mut Evaluated,
+        evaluation: Evaluation,
+    ) -> bool {
         if self.errors.len() >= MAX_ERRORS || (self.first_error_only && !self.errors.is_empty()) {
             return false;
         }
-        let schema = match schema {
+        let schema = match node {
             Value::Bool(true) => return true,
             Value::Bool(false) => return self.add("boolean", path, "schema is false".into()),
             Value::Object(schema) => schema,
             _ => return true,
+        };
+        let scoped = self.resolver.as_ref().is_some_and(|resolver| resolver.is_resource(node));
+        if scoped {
+            self.scope.push(address(node));
+        }
+        let mut evaluated = if self.resolver.is_some()
+            && (schema.contains_key("unevaluatedProperties") || schema.contains_key("unevaluatedItems"))
+        {
+            Evaluated::tracking()
+        } else {
+            output.fresh()
         };
         let mut ok = true;
         if let Some(kinds) = schema_types(schema)
@@ -174,26 +310,39 @@ impl<'a> Checker<'a> {
             ok &= self.add("type", path, message);
         }
         match value {
-            Value::Object(object) => ok &= self.check_object(value, object, schema, path),
-            Value::Array(items) => ok &= self.check_array(items, schema, path),
+            Value::Object(object) => ok &= self.check_object(value, object, schema, path, &mut evaluated),
+            Value::Array(items) => ok &= self.check_array(items, schema, path, &mut evaluated),
             Value::String(text) => ok &= self.check_string(text, schema, path),
             Value::Number(number) => ok &= self.check_number(number.as_f64().unwrap_or_default(), schema, path),
             _ => {}
         }
-        if let Some(target) = schema.get("$ref").and_then(Value::as_str) {
-            match self.resolve(target) {
+        for (keyword, kind) in [("$ref", Reference::Static), ("$dynamicRef", Reference::Dynamic)] {
+            if matches!(kind, Reference::Dynamic) && self.resolver.is_none() {
+                continue;
+            }
+            let Some(target) = schema.get(keyword).and_then(Value::as_str) else { continue };
+            match self.resolve(node, target, kind) {
                 Some(resolved) => {
                     // The same schema on the same value again is a `$ref` cycle. It adds no constraint, and
                     // following it would not end: schemas come from tools and servers.
                     let step = (std::ptr::from_ref(resolved).addr(), std::ptr::from_ref(value).addr());
                     if !self.following.contains(&step) {
                         self.following.push(step);
-                        ok &= self.check(value, resolved, path);
+                        let entered = self.resolver.as_ref().is_some_and(|resolver| {
+                            resolver.base(node) != resolver.base(resolved) && resolved.is_object()
+                        });
+                        if entered {
+                            self.scope.push(address(resolved));
+                        }
+                        ok &= self.evaluate(value, resolved, path, &mut evaluated, Evaluation::Full);
+                        if entered {
+                            self.scope.pop();
+                        }
                         self.following.pop();
                     }
                 }
                 None if self.reject_unresolved => {
-                    ok &= self.add("$ref", path, format!("unresolved reference {target}"));
+                    ok &= self.add(keyword, path, format!("unresolved reference {target}"));
                 }
                 None => {}
             }
@@ -209,7 +358,7 @@ impl<'a> Checker<'a> {
             ok &= self.add("enum", path, "must be equal to one of the allowed values".into());
         }
         if let Some(condition) = schema.get("if") {
-            ok &= self.check_if(value, condition, schema, path);
+            ok &= self.check_if(value, condition, schema, path, &mut evaluated);
         }
         if let Some(negated) = schema.get("not")
             && self.is_valid(value, negated)
@@ -217,21 +366,44 @@ impl<'a> Checker<'a> {
             ok &= self.add("not", path, "must not be valid".into());
         }
         if let Some(Value::Array(schemas)) = schema.get("allOf") {
-            ok &= self.check_all_of(value, schemas, path);
+            for schema in schemas {
+                let mut branch = evaluated.fresh();
+                if let Some(errors) = self.errors_of(value, schema, path, &mut branch) {
+                    ok = false;
+                    self.merge(errors);
+                } else {
+                    evaluated.merge(branch);
+                }
+            }
         }
         if let Some(Value::Array(schemas)) = schema.get("anyOf") {
-            ok &= self.check_any_of(value, schemas, path);
+            ok &= self.check_union(value, schemas, path, &mut evaluated, "anyOf");
         }
         if let Some(Value::Array(schemas)) = schema.get("oneOf") {
-            ok &= self.check_one_of(value, schemas, path);
+            ok &= self.check_union(value, schemas, path, &mut evaluated, "oneOf");
+        }
+        if ok && matches!(evaluation, Evaluation::Full) && self.resolver.is_some() {
+            ok &= self.check_unevaluated(value, schema, path, &mut evaluated);
+        }
+        if ok {
+            output.merge(evaluated);
+        }
+        if scoped {
+            self.scope.pop();
         }
         ok
     }
 
     /// Errors of `schema` alone, in a fresh context (TypeBox runs logical operands this way).
-    fn errors_of(&self, value: &Value, schema: &Value, path: &str) -> Option<Vec<SchemaError>> {
+    fn errors_of(
+        &self,
+        value: &Value,
+        schema: &Value,
+        path: &str,
+        evaluated: &mut Evaluated,
+    ) -> Option<Vec<SchemaError>> {
         let mut nested = self.nested();
-        (!nested.check(value, schema, path)).then_some(nested.errors)
+        (!nested.evaluate(value, schema, path, evaluated, Evaluation::Full)).then_some(nested.errors)
     }
 
     fn merge(&mut self, errors: Vec<SchemaError>) {
@@ -242,46 +414,80 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn check_if(&mut self, value: &Value, condition: &Value, schema: &Map<String, Value>, path: &str) -> bool {
-        let (branch, name) =
-            if self.is_valid(value, condition) { (schema.get("then"), "then") } else { (schema.get("else"), "else") };
-        match branch {
-            Some(branch) if !self.is_valid(value, branch) => {
-                self.add("if", path, format!("must match \"{name}\" schema"))
+    fn check_if(
+        &mut self,
+        value: &Value,
+        condition: &Value,
+        schema: &Map<String, Value>,
+        path: &str,
+        evaluated: &mut Evaluated,
+    ) -> bool {
+        let (branch, name) = if self.nested().evaluate(value, condition, "", evaluated, Evaluation::Full) {
+            (schema.get("then"), "then")
+        } else {
+            (schema.get("else"), "else")
+        };
+        branch.is_none_or(|branch| {
+            self.nested().evaluate(value, branch, "", evaluated, Evaluation::Full)
+                || self.add("if", path, format!("must match \"{name}\" schema"))
+        })
+    }
+
+    fn check_union(
+        &mut self,
+        value: &Value,
+        schemas: &[Value],
+        path: &str,
+        evaluated: &mut Evaluated,
+        keyword: &'static str,
+    ) -> bool {
+        let mut failed = Vec::new();
+        let mut passing = 0;
+        for schema in schemas {
+            let mut branch = evaluated.fresh();
+            if let Some(errors) = self.errors_of(value, schema, path, &mut branch) {
+                failed.push(errors);
+            } else {
+                passing += 1;
+                evaluated.merge(branch);
             }
-            _ => true,
         }
-    }
-
-    fn check_all_of(&mut self, value: &Value, schemas: &[Value], path: &str) -> bool {
-        let failed: Vec<Vec<SchemaError>> =
-            schemas.iter().filter_map(|schema| self.errors_of(value, schema, path)).collect();
-        let ok = failed.is_empty();
-        failed.into_iter().for_each(|errors| self.merge(errors));
-        ok
-    }
-
-    fn check_any_of(&mut self, value: &Value, schemas: &[Value], path: &str) -> bool {
-        let results: Vec<Option<Vec<SchemaError>>> =
-            schemas.iter().map(|schema| self.errors_of(value, schema, path)).collect();
-        if results.iter().any(Option::is_none) {
-            return true;
-        }
-        results.into_iter().flatten().for_each(|errors| self.merge(errors));
-        self.add("anyOf", path, "must match a schema in anyOf".into())
-    }
-
-    fn check_one_of(&mut self, value: &Value, schemas: &[Value], path: &str) -> bool {
-        let results: Vec<Option<Vec<SchemaError>>> =
-            schemas.iter().map(|schema| self.errors_of(value, schema, path)).collect();
-        let passing = results.iter().filter(|result| result.is_none()).count();
-        if passing == 1 {
+        if passing == 1 || (passing > 0 && keyword == "anyOf") {
             return true;
         }
         if passing == 0 {
-            results.into_iter().flatten().for_each(|errors| self.merge(errors));
+            failed.into_iter().for_each(|errors| self.merge(errors));
         }
-        self.add("oneOf", path, "must match exactly one schema in oneOf".into())
+        let message =
+            if keyword == "anyOf" { "must match a schema in anyOf" } else { "must match exactly one schema in oneOf" };
+        self.add(keyword, path, message.into())
+    }
+
+    fn check_unevaluated(
+        &mut self,
+        value: &Value,
+        schema: &Map<String, Value>,
+        path: &str,
+        evaluated: &mut Evaluated,
+    ) -> bool {
+        let mut ok = true;
+        if let (Some(rule), Some(object)) = (schema.get("unevaluatedProperties"), value.as_object()) {
+            for (index, (key, item)) in object.iter().enumerate() {
+                if !evaluated.has(index) {
+                    ok &= self.check(item, rule, &format!("{path}/{key}"));
+                }
+            }
+            evaluated.all = true;
+        }
+        if let (Some(rule), Some(items)) = (schema.get("unevaluatedItems"), value.as_array()) {
+            for (index, item) in items.iter().enumerate() {
+                if !evaluated.has(index) {
+                    ok &= self.check(item, rule, &format!("{path}/{index}"));
+                }
+            }
+            evaluated.all = true;
+        }
+        ok
     }
 
     fn property_patterns(schema: &Map<String, Value>) -> Vec<(Regex, &Value)> {
@@ -295,6 +501,7 @@ impl<'a> Checker<'a> {
         object: &Map<String, Value>,
         schema: &Map<String, Value>,
         path: &str,
+        evaluated: &mut Evaluated,
     ) -> bool {
         let mut ok = true;
         if let Some(Value::Array(required)) = schema.get("required") {
@@ -332,7 +539,11 @@ impl<'a> Checker<'a> {
             let Some(Value::Object(dependent)) = schema.get(keyword) else { continue };
             for (property, dependencies) in dependent.iter().filter(|(property, _)| object.contains_key(*property)) {
                 let Value::Array(names) = dependencies else {
-                    ok &= self.check(value, dependencies, path);
+                    if keyword == "dependentSchemas" {
+                        ok &= self.evaluate(value, dependencies, path, evaluated, Evaluation::Full);
+                    } else {
+                        ok &= self.check(value, dependencies, path);
+                    }
                     continue;
                 };
                 let names: Vec<&str> = names.iter().filter_map(Value::as_str).collect();
@@ -370,13 +581,39 @@ impl<'a> Checker<'a> {
         if let Some(limit) = schema.get("maxProperties").and_then(Value::as_f64).filter(|limit| count > *limit) {
             ok &= self.add("maxProperties", path, format!("must not have more than {} properties", js_number(limit)));
         }
+        if ok && evaluated.indexes.is_some() {
+            if schema.contains_key("additionalProperties") {
+                evaluated.all = true;
+            } else {
+                for (index, key) in object.keys().enumerate() {
+                    if properties.is_some_and(|properties| properties.contains_key(key))
+                        || patterns.iter().any(|(pattern, _)| pattern.is_match(key))
+                    {
+                        evaluated.mark(index);
+                    }
+                }
+            }
+        }
         ok
     }
 
-    fn check_array(&mut self, items: &[Value], schema: &Map<String, Value>, path: &str) -> bool {
+    fn check_array(
+        &mut self,
+        items: &[Value],
+        schema: &Map<String, Value>,
+        path: &str,
+        evaluated: &mut Evaluated,
+    ) -> bool {
         let mut ok = true;
         if let Some(contains) = schema.get("contains") {
-            let matched = items.iter().filter(|item| self.is_valid(item, contains)).count() as f64;
+            let mut matched = 0_usize;
+            for (index, item) in items.iter().enumerate() {
+                if self.is_valid(item, contains) {
+                    matched += 1;
+                    evaluated.mark(index);
+                }
+            }
+            let matched = matched as f64;
             let min = schema.get("minContains").and_then(Value::as_f64).unwrap_or(1.0);
             if matched < min {
                 ok &= self.add("contains", path, "must contain at least 1 valid item".into());
@@ -397,17 +634,20 @@ impl<'a> Checker<'a> {
             Some(Value::Array(tuple)) => {
                 for (index, (item, item_schema)) in items.iter().zip(tuple).enumerate() {
                     ok &= self.check(item, item_schema, &format!("{path}/{index}"));
+                    evaluated.mark(index);
                 }
                 if let Some(additional) = schema.get("additionalItems") {
                     for (index, item) in items.iter().enumerate().skip(tuple.len()) {
                         ok &= self.check(item, additional, &format!("{path}/{index}"));
                     }
+                    evaluated.all = true;
                 }
             }
             Some(item_schema) => {
                 for (index, item) in items.iter().enumerate().skip(prefix.len()) {
                     ok &= self.check(item, item_schema, &format!("{path}/{index}"));
                 }
+                evaluated.all = true;
             }
             None => {}
         }
@@ -420,6 +660,7 @@ impl<'a> Checker<'a> {
         }
         for (index, (item, item_schema)) in items.iter().zip(prefix).enumerate() {
             ok &= self.check(item, item_schema, &format!("{path}/{index}"));
+            evaluated.mark(index);
         }
         if schema.get("uniqueItems") == Some(&Value::Bool(true))
             && (1..items.len()).any(|index| items[..index].iter().any(|earlier| json_equal(earlier, &items[index])))
@@ -465,11 +706,8 @@ impl<'a> Checker<'a> {
                 ok &= self.add(keyword, path, format!("must be {comparison} {}", js_number(limit)));
             }
         }
-        if let Some(divisor) = bound("multipleOf").filter(|divisor| *divisor != 0.0) {
-            let quotient = number / divisor;
-            if (quotient - quotient.round()).abs() > 1e-10 {
-                ok &= self.add("multipleOf", path, format!("must be multiple of {}", js_number(divisor)));
-            }
+        if let Some(divisor) = bound("multipleOf").filter(|divisor| !is_multiple(number, *divisor)) {
+            ok &= self.add("multipleOf", path, format!("must be multiple of {}", js_number(divisor)));
         }
         ok
     }

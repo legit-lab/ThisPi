@@ -55,3 +55,57 @@ async fn update_reports_pinned_and_offline_packages() {
     let error = mock.marketplace(dir.path(), true).update("todo").await.unwrap_err();
     assert_eq!(error.to_string(), "Cannot update marketplace extension todo in offline mode");
 }
+
+#[tokio::test]
+async fn different_signer_cannot_replace_an_installed_package_or_its_shared_binary() {
+    let original = MockMarketplace::start().await;
+    let replacement = MockMarketplace::start().await;
+    original.publish(&original.release("v1.0.0", &["todo"], "original"), true);
+    replacement.publish(&replacement.release("v1.0.0", &["todo", "notes"], "other signer"), true);
+    let dir = tempfile::tempdir().unwrap();
+    let marketplace = original.marketplace(dir.path(), false);
+    marketplace.install("todo", None).await.unwrap();
+    let todo = marketplace.installed_package("todo").unwrap().unwrap();
+    let fingerprint = super::marketplace_index::sha256_hex(&original.public_key());
+    assert_eq!(
+        marketplace.read_state("todo").unwrap().unwrap().signer_fingerprint.as_deref(),
+        Some(fingerprint.as_str()),
+    );
+
+    let other = replacement.marketplace(dir.path(), false);
+    assert!(other.has_update("todo").await.unwrap_err().to_string().contains("differs from the installed signer"));
+    assert!(other.update("todo").await.unwrap_err().to_string().contains("differs from the installed signer"));
+    assert!(other.install("todo", None).await.unwrap_err().to_string().contains("differs from the installed signer"));
+    other.install("notes", None).await.unwrap();
+    let notes = other.installed_package("notes").unwrap().unwrap();
+    assert_ne!(todo.binary_path, notes.binary_path);
+    assert_eq!(std::fs::read_to_string(todo.binary_path).unwrap(), "original");
+    assert_eq!(std::fs::read_to_string(notes.binary_path).unwrap(), "other signer");
+}
+
+#[tokio::test]
+async fn manifests_without_a_fingerprint_keep_the_official_signer() {
+    use super::marketplace::{LEGACY_MARKETPLACE_URL, Marketplace};
+    use crate::platform::test_http::client;
+    use serde_json::json;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mock = MockMarketplace::start().await;
+    let official =
+        Marketplace::new(dir.path().into(), client(), false).with_registry_settings(Some(LEGACY_MARKETPLACE_URL), None);
+    let package = official.package_path("todo").unwrap();
+    let target = super::marketplace_index::host_target().unwrap();
+    let manifest = json!({"piMarketplace": {
+        "name": "todo", "tag": "v1.0.0", "pinned": false, "target": target,
+        "binary": "pi-rust-ext", "sha256": "0".repeat(64), "version": "1.0.0"
+    }});
+    std::fs::create_dir_all(&package).unwrap();
+    std::fs::write(package.join("package.json"), manifest.to_string()).unwrap();
+    let state = official.read_state("todo").unwrap().unwrap();
+    official.require_same_signer(&state).unwrap();
+    assert!(official.binary_path(&state).starts_with(dir.path().join("marketplace/bin/v1.0.0")));
+
+    let other = mock.marketplace(dir.path(), false);
+    assert!(other.update("todo").await.unwrap_err().to_string().contains("differs from the installed signer"));
+    assert!(mock.server.requests().is_empty());
+}

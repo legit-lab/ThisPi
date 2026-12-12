@@ -7,8 +7,10 @@ use common::*;
 use pi_ai::{ContentBlock, Message, StopReason, SystemMessage, ToolCall, ToolResultMessage, UserContent};
 use pi_coding_agent::compaction::{
     CompactionSettings, calculate_context_tokens, estimate_context_tokens, estimate_projected_context_tokens,
-    find_cut_point, last_assistant_usage, prepare_compaction, prepare_compaction_entries, should_compact,
+    find_cut_point, find_projected_cut_point, last_assistant_usage, prepare_compaction, prepare_compaction_entries,
+    should_compact,
 };
+use pi_coding_agent::messages::{BashExecutionMessage, CustomRole};
 use pi_coding_agent::session::{Entry, SessionManager};
 use serde_json::json;
 
@@ -57,6 +59,30 @@ fn token_math_and_thresholds() {
     assert!(should_compact(95_000, 100_000, &settings) && !should_compact(89_000, 100_000, &settings));
     assert!(!should_compact(95_000, 100_000, &CompactionSettings { enabled: false, ..settings }));
     assert!(!should_compact(95_000, 0, &settings), "an unknown window does not trigger compaction");
+}
+
+#[test]
+fn excluded_bash_output_costs_no_context_or_recent_tokens() {
+    for (exclude_from_context, trailing_tokens, cut_index) in
+        [(Some(true), 0, 0), (Some(false), 202, 2), (None, 202, 2)]
+    {
+        let bash = BashExecutionMessage {
+            command: "git diff".into(),
+            output: "x".repeat(800),
+            exclude_from_context,
+            ..Default::default()
+        };
+        let messages = [user("Hello"), assistant_with("Hi", usage(100, 50, 0, 0)), bash.into_message()];
+        let estimate = estimate_context_tokens(&messages);
+        assert_eq!((estimate.usage_tokens, estimate.trailing_tokens), (150, trailing_tokens));
+
+        let session = chain(&messages);
+        let branch = session.get_branch(None);
+        let projection = session.build_session_projection();
+        assert_eq!(estimate_projected_context_tokens(&projection, &branch), estimate);
+        assert_eq!(find_cut_point(&branch, 0, branch.len(), 3).first_kept_entry_index, cut_index);
+        assert_eq!(find_projected_cut_point(&projection.entries, 0, branch.len(), 3).first_kept_entry_index, cut_index);
+    }
 }
 
 #[test]
